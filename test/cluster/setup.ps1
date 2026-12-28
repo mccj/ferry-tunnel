@@ -21,7 +21,7 @@ function Compose {
 
 if ($Down) { Compose down --remove-orphans; return }
 
-$password = 'ferry-test-1234'
+$password = '123456'
 $admin = 'http://127.0.0.1:29101'
 $headers = @{ 'X-Tunnel-Request' = '1' }
 

@@ -25,7 +25,7 @@ x-local: &local
 x-local-env: &local-env
   Local__BindAddress: 0.0.0.0
   Local__DataDirectory: /data
-  Local__AdminPassword: ferry-test-1234
+  Local__AdminPassword: "123456"
   Local__ClusterId: ferrytestcluster01
   Local__ClusterName: 测试本地集群
   Local__ClusterSecret: ferry-local-cluster-secret-0123456789
