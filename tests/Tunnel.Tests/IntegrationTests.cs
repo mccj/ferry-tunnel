@@ -613,9 +613,16 @@ public sealed class IntegrationTests : IAsyncLifetime
         // Removing members: first the dead node, then a running one, which resets itself to an unbound standalone remote.
         await owner.Runtime.Require(device).CallAsync("cluster.remove", new { nodeId = dead }, 30);
         await Until(() => rs.All(r => !r.Runtime.Consensus.State.Members.ContainsKey(dead) && r.Runtime.Consensus.Transport.Peers.Count == 1), 30, "移出离线节点后成员未更新");
+
+        // The node removed while offline comes back still believing it is a member; the others reject it and it leaves by itself.
+        var back = await StartRemote(opts.First(o => o.NodeId == dead));
+        await Until(() => back.Runtime.DeviceId != device && back.Runtime.ClusterSecret == null, 40, "移出时离线的节点恢复后未自动退出");
+        Assert.True(rs.All(r => r.Runtime.Consensus.Available));
+
+        // A node asked to remove itself (the console reached the cluster through it) still leaves.
         var keep = rs[0];
         var removed = rs[1];
-        await owner.Runtime.Require(device).CallAsync("cluster.remove", new { nodeId = removed.Runtime.NodeId }, 30);
+        await owner.Runtime.LinkFor(device, removed.Runtime.NodeId)!.CallAsync("cluster.remove", new { nodeId = removed.Runtime.NodeId }, 30);
         await Until(() => removed.Runtime.DeviceId != device && removed.Runtime.ClusterSecret == null, 30, "被移出的节点未恢复为单台远端");
         Assert.True(string.IsNullOrEmpty(removed.Runtime.Consensus.State.OwnerClusterId));
         await Until(() => keep.Runtime.Consensus.Available && !keep.Runtime.Consensus.Clustered, 30, "剩余节点未恢复为单节点");

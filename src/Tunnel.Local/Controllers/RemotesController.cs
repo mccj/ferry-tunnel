@@ -53,24 +53,31 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端集群不存在");
         if (nodeId.Length == 0) throw new ArgumentException("远端节点编号不能为空");
         var idx = d.Endpoints.FindIndex(e => e.NodeId == nodeId);
-        var announced = rt.Discovered(id, nodeId);
-        var known = announced ?? (idx >= 0 ? d.Endpoints[idx] : null);
-        d.PinnedNodes.Remove(nodeId);
-        if (url.Length == 0)
+        // Renaming alone keeps the address and whether it was set by hand.
+        if (idx < 0 || url != d.Endpoints[idx].Url)
         {
-            if (announced == null) throw new ArgumentException("远端尚未公布该节点的地址，请填写控制地址");
-            url = announced.Url;
+            var announced = rt.Discovered(id, nodeId);
+            var known = announced ?? (idx >= 0 ? d.Endpoints[idx] : null);
+            d.PinnedNodes.Remove(nodeId);
+            if (url.Length == 0)
+            {
+                if (announced == null) throw new ArgumentException("远端尚未公布该节点的地址，请填写控制地址");
+                url = announced.Url;
+            }
+            else
+            {
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https"))
+                    throw new ArgumentException("控制地址必须是 HTTP 或 HTTPS 地址");
+                if (url != announced?.Url) d.PinnedNodes.Add(nodeId);
+            }
+            var ep = new EndpointInfo { NodeId = nodeId, Url = url, UdpHost = known?.UdpHost ?? "", UdpPort = known?.UdpPort ?? 0 };
+            if (idx >= 0) d.Endpoints[idx] = ep;
+            else d.Endpoints.Add(ep);
         }
-        else
-        {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https"))
-                throw new ArgumentException("控制地址必须是 HTTP 或 HTTPS 地址");
-            if (url != announced?.Url) d.PinnedNodes.Add(nodeId);
-        }
-        var ep = new EndpointInfo { NodeId = nodeId, Url = url, UdpHost = known?.UdpHost ?? "", UdpPort = known?.UdpPort ?? 0 };
-        if (idx >= 0) d.Endpoints[idx] = ep;
-        else d.Endpoints.Add(ep);
-        rt.Change($"修改远端集群 {d.Name} 节点 {nodeId} 的地址", e => e.Put("remote", id, d));
+        var name = Str(b, "name").Trim();
+        if (name.Length > 0 && name != nodeId) d.NodeNames[nodeId] = name;
+        else d.NodeNames.Remove(nodeId);
+        rt.Change($"修改远端集群 {d.Name} 节点 {nodeId}", e => e.Put("remote", id, d));
         return Json(new { ok = true });
     }
 

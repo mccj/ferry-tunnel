@@ -209,6 +209,11 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
         Consensus = new Consensus(NodeId, statePath, initial, transport, Log, cluster?.Joining == true);
         _globalLimiter = new RateLimiter(() => Consensus.State.Config.Settings.BandwidthKbps);
         Consensus.Applied += OnApplied;
+        Consensus.Expelled += () =>
+        {
+            Log.Warn("集群", "其他节点都不再承认本节点为成员（移出时本节点未收到通知），自动退出远端集群");
+            Leave(1000);
+        };
     }
 
     private static string DeterministicPassword(string password, string secret)

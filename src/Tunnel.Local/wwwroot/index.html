@@ -138,8 +138,8 @@ const bytes=n=>{n=Number(n||0);const u=['B','KB','MB','GB','TB'];let i=0;while(n
 const time=v=>v?new Date(v).toLocaleString():'';
 const badge=(text,cls='')=>`<span class="badge ${cls}">${esc(text)}</span>`;
 const canEdit=()=>role==='admin';
-const btn=(label,action,cls='small')=>`<button type="button" class="${cls}" data-action="${esc(action)}">${esc(label)}</button>`;
-const edit=(label,action,cls='small')=>canEdit()?btn(label,action,cls):'';
+const btn=(label,action,cls='small',off='')=>`<button type="button" class="${cls}" data-action="${esc(action)}"${off?` disabled title="${esc(off)}"`:''}>${esc(label)}</button>`;
+const edit=(label,action,cls='small',off='')=>canEdit()?btn(label,action,cls,off):'';
 function table(headers,rows,empty='暂无数据'){
  if(!rows.length)return `<p class="muted">${esc(empty)}</p>`;
  return `<div class="table"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')}</tbody></table></div>`;
@@ -321,7 +321,7 @@ function topology(){
      const st=n.st;
      const sub=st?(st.offline?'离线':`${n.leader?'主节点':g.clustered?'跟随节点':'单节点'} · ${st.version}`):(n.link?.online?'已连接':'未连接');
      const tip=[`远端节点 ${n.id}`,n.link?.url,st&&!st.offline?`${st.machineName} · ${st.os}`:'',n.link?.online?`本节点延迟 ${n.link.latencyMs} ms`:n.link?.error].filter(Boolean).join('\n');
-     nodeBox('r:'+g.r.deviceId+'/'+n.id,x+PAD+i*(W+GX),remoteY+HEAD+PAD,n.id,sub,n.online?(n.leader?'#1d4ed8':topoColors.ok):topoColors.bad,tip,n.leader);
+     nodeBox('r:'+g.r.deviceId+'/'+n.id,x+PAD+i*(W+GX),remoteY+HEAD+PAD,g.r.nodeNames?.[n.id]||n.id,sub,n.online?(n.leader?'#1d4ed8':topoColors.ok):topoColors.bad,tip,n.leader);
    });
    x+=gw+GAP;
  }
@@ -427,27 +427,31 @@ function remotes(){
    const empty=!r.endpoints.length&&!r.links.length;
    const count=s?.nodes?.length||r.endpoints.length;
    html+=`<div class="card"><div class="top" style="margin-bottom:12px"><div><h3 style="margin:0">${esc(r.name)} ${empty?badge('空集群','warn'):r.online?badge('在线','ok'):badge('离线','bad')}</h3><div class="muted">集群编号 ${esc(rid)}${empty?'':` · ${count} 个节点`}</div></div>
-   <div>${edit('添加节点','addMember:'+rid)}${edit('集群设置','remoteSettings:'+rid)}${edit('修改名称','editRemote:'+rid)}${empty?edit('删除集群','removeRemote:'+rid,'small danger'):''}</div></div>`;
+   <div>${edit('添加节点','addMember:'+rid)}${edit('集群设置','remoteSettings:'+rid)}${edit('修改名称','editRemote:'+rid)}${edit('删除集群','removeRemote:'+rid,'small danger',empty?'':'集群中还有节点，请先移出或迁移全部节点')}</div></div>`;
    if(r.publishError)html+=`<div class="notice">${esc(r.publishError)}</div>`;
    if(empty){html+='<p class="muted">集群中还没有节点。点“添加节点”并粘贴远端服务器的加密请求信息，节点加入后自动应用本集群的映射和设置。</p></div>';continue}
    const ids=[...new Set([...r.links.map(l=>l.nodeId),...(s?.nodes||[]).map(n=>n.nodeId)])].sort();
    const movable=state.remotes.length>1;
    html+=table(['远端节点','地址','连接','延迟','服务器','系统','版本','集群角色','资源','操作'],ids.map(id=>{
      const l=r.links.find(x=>x.nodeId===id),n=s?.nodes?.find(x=>x.nodeId===id),ep=r.endpoints.find(e=>e.nodeId===id);
-     const ops=edit('编辑',`editNode:${rid}:${id}`)+(n?edit('升级','upgradeRemote:'+rid)+(movable&&!n.offline?edit('迁移',`moveMember:${rid}:${id}`):'')+edit('移出',`removeMember:${rid}:${id}`,'small danger'):
-       ep&&!r.online?edit('移出',`removeMember:${rid}:${id}`,'small danger'):
+     const member=n||(ep&&!r.online),down=!n||n.offline;
+     const ops=edit('编辑',`editNode:${rid}:${id}`)+(member?
+       edit('升级','upgradeRemote:'+rid,'small',r.online?'':'集群不在线')+
+       edit('迁移',`moveMember:${rid}:${id}`,'small',!movable?'没有其他集群，请先新建集群':down?'节点不在线，无法迁移':'')+
+       edit('移出',`removeMember:${rid}:${id}`,'small danger'):
        ep&&r.endpoints.length>1?edit('移除地址',`removeNode:${rid}:${id}`,'small danger'):'');
      const conn=l?(l.online?badge('已连接','ok'):badge('未连接','bad')+(l.error?`<div class="muted">${esc(l.error)}</div>`:'')):'-';
      const info=!n?['-','-','-','-','-']:n.offline?[badge('离线','bad'),'-','-','-','-']:
        [esc(n.machineName),esc(n.os),esc(n.version),esc(n.clustered?(n.leader===n.nodeId?'主节点':'跟随节点'):'单节点'),esc(`${n.processors} CPU / ${bytes(n.memory)}`)];
-     return [esc(id),esc(l?.url||ep?.url||'-')+(r.pinnedNodes?.includes(id)?' '+badge('手动','warn'):''),conn,l?.online?esc(l.latencyMs+' ms'):'-',...info,ops];
+     const name=r.nodeNames?.[id];
+     return [name?`${esc(name)}<div class="muted">${esc(id)}</div>`:esc(id),esc(l?.url||ep?.url||'-')+(r.pinnedNodes?.includes(id)?' '+badge('手动','warn'):''),conn,l?.online?esc(l.latencyMs+' ms'):'-',...info,ops];
    }));
    html+='</div>';
  }
  const spares=state.spares||[];
  if(spares.length){
    html+=`<div class="card"><h3>未分配节点</h3><p class="muted">从集群移出的远端节点，已恢复为未绑定的单台远端，可以加入任意集群。</p>${table(['远端节点','地址','原集群','移出时间','状态','操作'],spares.map(sp=>[
-     esc(sp.nodeId),esc(sp.url||'-'),esc(sp.fromCluster),time(sp.removedAt),
+     sp.name?`${esc(sp.name)}<div class="muted">${esc(sp.nodeId)}</div>`:esc(sp.nodeId),esc(sp.url||'-'),esc(sp.fromCluster),time(sp.removedAt),
      sp.hasTicket?badge('可直接加入','ok'):badge(sp.expiresAt?'加密请求信息已过期':'需要新的加密请求信息','warn'),
      edit('加入集群','assignSpare:'+sp.id)+edit('删除','removeSpare:'+sp.id,'small danger')]))}</div>`;
  }
@@ -585,6 +589,21 @@ function form(title,fields,values,submit,extra=''){
  return el;
 }
 function closeModal(){modalOpen=false;upgradeRemoteId='';clearTimeout(upgradeTimer);$('#modal').innerHTML=''}
+// Confirmation inside the page; it stacks above an open dialog instead of replacing it. The first line is the title.
+let asking=null;
+function ask(message,ok='确定'){
+ return new Promise(resolve=>{
+   const [title,...rest]=String(message).split('\n');
+   const el=document.createElement('div');
+   el.className='modal';el.style.zIndex=30;
+   el.innerHTML=`<div class="dialog narrow"><h3>${esc(title)}</h3>${rest.length?`<p style="white-space:pre-line">${esc(rest.join('\n'))}</p>`:''}<div class="actions"><button type="button" data-ask="0">取消</button><button type="button" class="primary" data-ask="1">${esc(ok)}</button></div></div>`;
+   const finish=v=>{el.remove();asking=null;resolve(v)};
+   el.addEventListener('click',e=>{const b=e.target.closest('[data-ask]');e.stopPropagation();if(b)finish(b.dataset.ask==='1')});
+   asking=finish;
+   document.body.appendChild(el);
+   el.querySelector('[data-ask="1"]').focus();
+ });
+}
 function show(title,html){
  modalOpen=true;
  $('#modal').innerHTML=`<div class="modal"><div class="dialog"><h3>${esc(title)}</h3>${html}<div class="actions"><button type="button" id="cancel">关闭</button></div></div></div>`;
@@ -859,7 +878,7 @@ async function act(action){
  }
  case 'removeSpare':{
    const sp=(state.spares||[]).find(x=>x.id===id);
-   if(!confirm(`删除未分配节点 ${sp?.nodeId||id} 的记录？\n只删除本地记录，该远端仍是未绑定的单台远端，之后可以用它的加密请求信息重新添加。`))return;
+   if(!await ask(`删除未分配节点 ${sp?.nodeId||id} 的记录？\n只删除本地记录，该远端仍是未绑定的单台远端，之后可以用它的加密请求信息重新添加。`))return;
    return done(await api('/api/remotes/spares/remove',{id}));
  }
  case 'editNode':{
@@ -867,8 +886,9 @@ async function act(action){
    const r=state.remotes.find(x=>x.deviceId===rid),ep=r.endpoints.find(e=>e.nodeId===node);
    const url=ep?.url||r.links.find(l=>l.nodeId===node)?.url||'';
    return form(`编辑远端节点 ${node}`,[
+    {k:'name',label:'名称',full:true,placeholder:node,help:'只在本地管理台中显示，便于辨认；留空则显示节点编号。'},
     {k:'url',label:'控制地址',full:true,placeholder:'http://地址:端口',help:'远端公布的地址不可达时才需要手动填写；留空则恢复使用远端公布的地址。UDP 地址由远端自动提供，无需配置。'}
-   ],{url},v=>api('/api/remotes/node',{id:rid,nodeId:node,url:v.url.trim()}));
+   ],{name:r.nodeNames?.[node]||'',url},v=>api('/api/remotes/node',{id:rid,nodeId:node,name:v.name.trim(),url:v.url.trim()}));
  }
  case 'addMember':
    return form(`为 ${remote.name} 添加节点`,[
@@ -879,17 +899,17 @@ async function act(action){
    const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
    const r=state.remotes.find(x=>x.deviceId===rid);
    if(!r.online){
-     if(!confirm(`远端集群 ${r.name} 当前不在线，无法通知节点 ${node}。\n只从本地移出该节点并放入未分配节点；该服务器恢复后需要以 --reset-binding 启动，再用新的加密请求信息加入集群。`))return;
+     if(!await ask(`远端集群 ${r.name} 当前不在线，无法通知节点 ${node}。\n只从本地移出该节点并放入未分配节点；该服务器恢复后需要以 --reset-binding 启动，再用新的加密请求信息加入集群。`))return;
      return done(await api(`/api/remotes/${encodeURIComponent(rid)}/members/remove`,{nodeId:node}));
    }
    const last=(remoteStatus[rid]?.nodes?.length||1)<=1;
-   if(!confirm(`将节点 ${node} 移出远端集群 ${remoteName(rid)}？\n该节点会清除集群身份、绑定和配置，恢复为未绑定的单台远端，并放入未分配节点，之后可以加入任意集群。`+(last?'\n这是集群中最后一个节点，移出后集群变为空集群，映射保留。':'其他节点自动更新成员列表。')))return;
+   if(!await ask(`将节点 ${node} 移出远端集群 ${remoteName(rid)}？\n该节点会清除集群身份、绑定和配置，恢复为未绑定的单台远端，并放入未分配节点，之后可以加入任意集群。`+(last?'\n这是集群中最后一个节点，移出后集群变为空集群，映射保留。':'其他节点自动更新成员列表。')))return;
    return done(await api(`/api/remotes/${encodeURIComponent(rid)}/members/remove`,{nodeId:node}));
  }
  case 'removeNode':{
    const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
    const r=state.remotes.find(x=>x.deviceId===rid);
-   if(!confirm(`从远端集群 ${r.name} 的地址列表中移除节点 ${node}？\n只删除本地保存的地址；集群中的节点仍可能被自动发现并重新连接。`))return;
+   if(!await ask(`从远端集群 ${r.name} 的地址列表中移除节点 ${node}？\n只删除本地保存的地址；集群中的节点仍可能被自动发现并重新连接。`))return;
    return done(await api('/api/remotes/node/remove',{id:rid,nodeId:node}));
  }
  case 'remoteSettings':return remoteSettingsForm(remote);
@@ -899,7 +919,7 @@ async function act(action){
    const version=upgradeRelease?.latest;
    if(!version)throw new Error('还没有获取到最新版本，请先检查更新');
    const target=node?`节点 ${node}`:'全部节点（逐台滚动升级）';
-   if(!confirm(`确认将远端 ${remoteName(rid)} 的${target}升级到 ${version}？\n升级包从 ${upgradeRelease.source} 下载并校验 SHA-256。升级期间该节点会短暂中断，新版本启动失败时自动回滚。`))return;
+   if(!await ask(`确认将远端 ${remoteName(rid)} 的${target}升级到 ${version}？\n升级包从 ${upgradeRelease.source} 下载并校验 SHA-256。升级期间该节点会短暂中断，新版本启动失败时自动回滚。`))return;
    await api(`/api/remotes/${encodeURIComponent(rid)}/upgrade`,{nodeId:node||'',version,platform:$('#upgradePlatform')?upgradePlatform:''});
    toast('已开始升级');
    return loadUpgrade();
@@ -909,19 +929,19 @@ async function act(action){
    render();
    return toast(localUpgrade.release.latest?'最新版本 '+localUpgrade.release.latest:'无法获取最新版本');
  case 'localUpgrade':{
-   if(!confirm(`确认将本地节点 ${state.node.nodeName} 从 ${localUpgrade.version} 升级到 ${id}？\n升级包从 ${localUpgrade.release.source} 下载并校验 SHA-256。升级期间管理台和本节点的转发会短暂中断，新版本启动失败时自动回滚；重启后可能需要重新登录。`))return;
+   if(!await ask(`确认将本地节点 ${state.node.nodeName} 从 ${localUpgrade.version} 升级到 ${id}？\n升级包从 ${localUpgrade.release.source} 下载并校验 SHA-256。升级期间管理台和本节点的转发会短暂中断，新版本启动失败时自动回滚；重启后可能需要重新登录。`))return;
    await api('/api/upgrade/local',{version:id});
    toast('已开始升级本节点');
    return refresh(true);
  }
  case 'removeRemote':{
-   if(!confirm(`删除空集群 ${remote.name}？\n本集群的映射和设置也会删除。`))return;
+   if(!await ask(`删除空集群 ${remote.name}？\n本集群的映射和设置也会删除。`))return;
    return done(await api('/api/remotes/remove',{id}));
  }
  case 'addMapping':return mappingForm(null);
  case 'editMapping':return mappingForm(state.mappings.find(x=>x.mapping.id===id));
  case 'toggleMapping':return done(await api('/api/mappings/toggle',{id}));
- case 'deleteMapping':if(confirm('删除此映射？'))return done(await api('/api/mappings/delete',{id}));return;
+ case 'deleteMapping':if(await ask('删除此映射？'))return done(await api('/api/mappings/delete',{id}));return;
  case 'diagnose':{
    const d=await api('/api/mappings/diagnose',{id});
    return show('连接诊断',`<p>远端：${d.remoteOnline?badge('在线','ok'):badge('离线','bad')}</p>`+table(['内网目标','结果','耗时'],d.targets.map(t=>[esc(t.target),t.ok?badge('正常','ok'):badge('失败','bad'),t.milliseconds+' ms'])));
@@ -942,7 +962,7 @@ async function act(action){
     L('allowedNodes','允许访问的本地节点编号',{help:'留空允许集群内全部节点'})
    ],s,v=>api('/api/services/save',{...s,...v}));
  }
- case 'deleteService':if(confirm('删除此私有服务及相关访问入口？'))return done(await api('/api/services/delete',{id}));return;
+ case 'deleteService':if(await ask('删除此私有服务及相关访问入口？'))return done(await api('/api/services/delete',{id}));return;
  case 'addVisitor':case 'editVisitor':{
    if(!state.services.length){toast('请先添加私有服务');return}
    const v=a==='editVisitor'?state.visitors.find(x=>x.id===id):{id:'',name:'',enabled:true,nodeId:state.node.nodeId,serviceId:state.services[0].id,listenAddress:'127.0.0.1',listenPort:18080,mode:'auto',allowIps:[]};
@@ -957,7 +977,7 @@ async function act(action){
     L('allowIps','允许访问此入口的 IP / 网段')
    ],v,x=>api('/api/visitors/save',{...v,...x}));
  }
- case 'deleteVisitor':if(confirm('删除此访问入口？'))return done(await api('/api/visitors/delete',{id}));return;
+ case 'deleteVisitor':if(await ask('删除此访问入口？'))return done(await api('/api/visitors/delete',{id}));return;
  case 'invite':{
    const d=await api('/api/cluster/invite',{});
    return show('本地集群邀请',`<p>邀请码：<b>${esc(d.code)}</b></p><textarea readonly style="min-height:140px">${esc(d.invitation)}</textarea><p class="muted">邀请在 30 分钟内有效，包含集群密钥，请安全传递。</p>`);
@@ -970,14 +990,14 @@ async function act(action){
  case 'peerConnect':return done(await api('/api/cluster/connect',{nodeId:id}));
  case 'peerRelay':return done(await api('/api/cluster/connect',{nodeId:id,relayOnly:true}));
  case 'peerAuto':return done(await api('/api/cluster/connect',{nodeId:id,relayOnly:false}));
- case 'peerRemove':if(confirm('移除此本地节点并禁止它连接远端？'))return done(await api('/api/cluster/remove',{nodeId:id,blocked:true}));return;
+ case 'peerRemove':if(await ask('移除此本地节点并禁止它连接远端？'))return done(await api('/api/cluster/remove',{nodeId:id,blocked:true}));return;
  case 'addCertificate':
    return form('添加证书',[
     {k:'name',label:'名称',full:true,required:true},
     {k:'certificatePem',label:'证书链 PEM',type:'textarea',full:true,required:true},
     {k:'privateKeyPem',label:'私钥 PEM',type:'textarea',full:true,required:true}
    ],{},v=>api('/api/certificates/save',{id:'',...v}));
- case 'deleteCertificate':if(confirm('删除此证书？'))return done(await api('/api/certificates/delete',{id}));return;
+ case 'deleteCertificate':if(await ask('删除此证书？'))return done(await api('/api/certificates/delete',{id}));return;
  case 'exportLogs':{
    const blob=new Blob([logs.map(l=>JSON.stringify(l)).join('\n')],{type:'application/x-ndjson'});
    download(blob,'tunnel-logs.jsonl');return;
@@ -1008,7 +1028,7 @@ async function act(action){
     {k:'current',label:'当前管理员密码',type:'password',full:true,required:true},
     {k:'password',label:id==='admin'?'新密码（至少 8 个字符）':'只读密码（留空关闭只读账户）',type:'password',full:true}
    ],{},async v=>{await api('/api/password',{...v,role:id});showLogin();return {message:'密码已修改，请重新登录'}});
- case 'rollback':if(confirm('回滚配置？'))return done(await api('/api/history/rollback',{id}));return;
+ case 'rollback':if(await ask('回滚配置？'))return done(await api('/api/history/rollback',{id}));return;
  }
 }
 
@@ -1040,7 +1060,7 @@ document.addEventListener('input',e=>{
    render();const el=document.getElementById(id);el.focus();el.setSelectionRange(pos,pos);
  }
 });
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&modalOpen)closeModal()});
+document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(asking)asking(false);else if(modalOpen)closeModal()});
 
 refresh(true);
 setInterval(()=>refresh(false),4000);

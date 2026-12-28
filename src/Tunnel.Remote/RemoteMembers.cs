@@ -283,8 +283,9 @@ public sealed partial class RemoteRuntime
             if (members.Count <= 1) throw new InvalidOperationException("远端集群至少需要保留一个节点");
             await Consensus.SubmitAsync(new RemoteCommand { Type = "member.remove", NodeId = nodeId });
             Log.Audit($"远端节点 {nodeId} 已被移出远端集群");
-            // An offline node would otherwise keep the cluster identity; it is ignored by the others either way.
-            if (nodeId != NodeId) await TellLeaveAsync(url);
+            // A removed node no longer receives the commit, so it must be told (or leave by itself when it removed itself).
+            if (nodeId == NodeId) Leave();
+            else await TellLeaveAsync(url);
         }
         finally { _memberLock.Release(); }
     }

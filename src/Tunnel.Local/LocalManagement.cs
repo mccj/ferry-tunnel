@@ -28,6 +28,7 @@ public sealed partial class LocalRuntime
                 r.Name,
                 r.Endpoints,
                 r.PinnedNodes,
+                r.NodeNames,
                 hasIdentity = r.PrivateKey.Length > 0,
                 online = Connected(r.DeviceId).Count > 0,
                 publishError = PublishErrors.GetValueOrDefault(r.DeviceId),
@@ -119,6 +120,7 @@ public sealed partial class LocalRuntime
                 {
                     s.Id,
                     s.NodeId,
+                    s.Name,
                     s.Url,
                     s.FromCluster,
                     s.RemovedAt,

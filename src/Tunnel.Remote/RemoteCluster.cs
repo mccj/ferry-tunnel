@@ -140,7 +140,7 @@ public sealed partial class RemoteRuntime
             case "ping":
                 return new RaftMessage { Success = true };
             case "leave":
-                if (!Consensus.Transport.Peers.ContainsKey(m.From)) return new RaftMessage { Error = "不是远端集群成员" };
+                if (!Consensus.Transport.Peers.ContainsKey(m.From)) return new RaftMessage { Error = Consensus.NotMember };
                 Leave();
                 return new RaftMessage { Success = true };
             case "endpoint":

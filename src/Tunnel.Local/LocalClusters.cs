@@ -125,7 +125,15 @@ public sealed partial class LocalRuntime
     {
         var d = Get<RemoteDevice>("remote", clusterId) ?? throw new ArgumentException("远端集群不存在");
         var url = d.Endpoints.FirstOrDefault(e => e.NodeId == nodeId)?.Url ?? _links.GetValueOrDefault(clusterId + "/" + nodeId)?.Endpoint.Url ?? "";
-        var spare = new SpareNode { Id = C.Id(12), NodeId = nodeId, Url = url, FromCluster = d.Name, RemovedAt = DateTimeOffset.UtcNow };
+        var spare = new SpareNode
+        {
+            Id = C.Id(12),
+            NodeId = nodeId,
+            Name = d.NodeNames.GetValueOrDefault(nodeId, ""),
+            Url = url,
+            FromCluster = d.Name,
+            RemovedAt = DateTimeOffset.UtcNow
+        };
         var node = LinkFor(clusterId, nodeId);
         if (node == null && requireOnline) throw new InvalidOperationException($"节点 {nodeId} 当前不在线，无法迁移");
         if (node != null)
@@ -142,6 +150,7 @@ public sealed partial class LocalRuntime
             // Nothing to tell when the whole cluster is unreachable; a node that comes back needs --reset-binding.
             if (d.Endpoints.RemoveAll(e => e.NodeId == nodeId) == 0) throw new ArgumentException("远端节点不存在");
             d.PinnedNodes.Remove(nodeId);
+            d.NodeNames.Remove(nodeId);
             ClearDiscovered(clusterId);
             Change($"远端集群 {d.Name} 不在线，从本地移除节点 {nodeId}", e =>
             {
@@ -153,8 +162,16 @@ public sealed partial class LocalRuntime
         }
         if (await MemberCountAsync(clusterId) > 1)
         {
-            await Require(clusterId).CallAsync("cluster.remove", new { nodeId }, 30);
-            Change($"远端集群 {d.Name} 移出节点 {nodeId}", e => e.Put("spare", spare.Id, spare));
+            // Another member answers reliably; the node being removed reloads right after the commit.
+            var via = Connected(clusterId).FirstOrDefault(m => m != node) ?? Require(clusterId);
+            await via.CallAsync("cluster.remove", new { nodeId }, 30);
+            var current = Get<RemoteDevice>("remote", clusterId)!;
+            current.NodeNames.Remove(nodeId);
+            Change($"远端集群 {d.Name} 移出节点 {nodeId}", e =>
+            {
+                e.Put("remote", clusterId, current);
+                e.Put("spare", spare.Id, spare);
+            });
         }
         else
         {
@@ -163,6 +180,7 @@ public sealed partial class LocalRuntime
             var current = Get<RemoteDevice>("remote", clusterId)!;
             current.Endpoints = [];
             current.PinnedNodes = [];
+            current.NodeNames = [];
             ClearDiscovered(clusterId);
             Change($"远端集群 {current.Name} 的最后一个节点 {nodeId} 已移出", e =>
             {
@@ -198,7 +216,16 @@ public sealed partial class LocalRuntime
         var ticket = string.IsNullOrWhiteSpace(ticketText) ? spare.Ticket : ticketText.Trim();
         if (ticket.Length == 0) throw new ArgumentException($"节点 {spare.NodeId} 移出时不在线，请从该远端首页复制新的加密请求信息");
         var joined = await AddNodeAsync(clusterId, ticket, true);
-        if (Get<SpareNode>("spare", spareId) != null) Change($"未分配节点 {spare.NodeId} 加入集群", e => e.Delete("spare", spareId));
+        var target = Get<RemoteDevice>("remote", clusterId);
+        Change($"未分配节点 {spare.NodeId} 加入集群", e =>
+        {
+            e.Delete("spare", spareId);
+            if (target != null && spare.Name.Length > 0)
+            {
+                target.NodeNames[joined] = spare.Name;
+                e.Put("remote", clusterId, target);
+            }
+        });
         return joined;
     }
 

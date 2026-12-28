@@ -55,6 +55,8 @@ public sealed class RemoteDevice
     public List<EndpointInfo> Endpoints { get; set; } = [];
     /// <summary>Nodes whose control URL was set by hand; addresses announced by the remote must not replace it.</summary>
     public List<string> PinnedNodes { get; set; } = [];
+    /// <summary>Display names given in the console, by node id; only kept locally.</summary>
+    public Dictionary<string, string> NodeNames { get; set; } = [];
 
     public EndpointInfo Merge(EndpointInfo current, EndpointInfo announced) =>
         PinnedNodes.Contains(announced.NodeId)
@@ -67,6 +69,7 @@ public sealed class SpareNode
 {
     public string Id { get; set; } = "";
     public string NodeId { get; set; } = "";
+    public string Name { get; set; } = "";
     public string Url { get; set; } = "";
     public string FromCluster { get; set; } = "";
     public DateTimeOffset RemovedAt { get; set; }

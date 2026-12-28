@@ -188,6 +188,29 @@ public sealed class Consensus : IDisposable
     private void Save() => Store.Save(_path, _db);
     private int Majority => (Transport.Peers.Count + 1) / 2 + 1;
 
+    public const string NotMember = "不是远端集群成员";
+    private readonly Dictionary<string, long> _rejectedSince = [];
+    private int _expelled;
+
+    /// <summary>Raised once when most peers keep rejecting this node: it was removed while it could not learn about it.</summary>
+    public event Action? Expelled;
+
+    // Called under _gate with every reply from a peer.
+    private void NoteReply(string peer, RaftMessage r)
+    {
+        var now = Environment.TickCount64;
+        if (r.Error != NotMember)
+        {
+            _rejectedSince.Remove(peer);
+            return;
+        }
+        _rejectedSince.TryAdd(peer, now);
+        var peers = Transport.Peers;
+        var rejecting = _rejectedSince.Count(kv => peers.ContainsKey(kv.Key) && now - kv.Value >= 10000);
+        if (peers.Count > 0 && rejecting * 2 > peers.Count && Interlocked.Exchange(ref _expelled, 1) == 0)
+            _ = Task.Run(() => Expelled?.Invoke());
+    }
+
     private long LastIndex => _db.Log.Count > 0 ? _db.Log[^1].Index : _db.SnapshotIndex;
     private long LastTerm => _db.Log.Count > 0 ? _db.Log[^1].Term : _db.SnapshotTerm;
 
@@ -313,6 +336,7 @@ public sealed class Consensus : IDisposable
                 var r = await Transport.SendAsync(p, J.Clone(req), t.Token);
                 lock (_gate)
                 {
+                    NoteReply(p, r);
                     if (r.Term > _db.Term) { BecomeFollower(r.Term); return; }
                     if (_db.Term != req.Term || _isLeader) return;
                     if (r.Success && ++votes >= Majority) BecomeLeader();
@@ -401,6 +425,7 @@ public sealed class Consensus : IDisposable
                 bool again = false;
                 lock (_gate)
                 {
+                    NoteReply(peer, res);
                     if (res.Term > _db.Term) { BecomeFollower(res.Term); return; }
                     if (!_isLeader || res.Term != _db.Term) return;
                     _contact[peer] = started;
@@ -598,6 +623,8 @@ public sealed class Consensus : IDisposable
         if (string.IsNullOrEmpty(leader)) throw new InvalidOperationException("远端集群正在选举，请稍后重试");
         var res = await Transport.SendAsync(leader, new RaftMessage { Type = "submit", From = NodeId, Command = command }, ct);
         if (!res.Success) throw new InvalidOperationException(string.IsNullOrEmpty(res.Error) ? "远端集群提交失败" : res.Error);
+        // A node that removed itself is no longer replicated to and would never apply it.
+        if (command.Type == "member.remove" && command.NodeId == NodeId) return;
 
         // Wait until this node has applied the committed change.
         var deadline = Environment.TickCount64 + 3000;
@@ -684,7 +711,7 @@ public sealed class Consensus : IDisposable
         {
             // A removed node still holds the secret; ignoring it keeps its stale terms from disrupting the cluster.
             if (m.Type is "vote" or "append" or "snapshot" && !Transport.Peers.ContainsKey(m.From))
-                return new RaftMessage { Term = _db.Term, Error = "不是远端集群成员" };
+                return new RaftMessage { Term = _db.Term, Error = NotMember };
 
             if (m.Type == "vote")
             {
