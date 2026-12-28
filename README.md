@@ -31,7 +31,15 @@ flowchart LR
 
 ## 快速部署
 
-需要 [.NET 11](https://dotnet.microsoft.com/download) SDK（构建）或 ASP.NET Core 11 运行时（运行已发布的程序）。也可以使用 [Docker](#docker-部署)。
+可以直接从 [Releases](https://github.com/mccj/ferry-tunnel/releases) 下载发布包，也可以从源码构建（需要 [.NET 11](https://dotnet.microsoft.com/download) SDK），或使用 [Docker](#docker-部署)。
+
+| 发布包 | 说明 |
+|---|---|
+| `ferry-remote-版本-linux-x64.zip` 等 | 自包含，无需安装 .NET，按服务器系统和架构选择 |
+| `ferry-remote-版本-portable.zip` | 框架依赖，体积小，需要安装 ASP.NET Core 11 运行时 |
+| `ferry-local-版本-*.zip` | 本地节点，同样分自包含和 portable |
+
+使用发布包时，把下文的 `dotnet publish ... -o 目录` 换成“解压到该目录”即可；自包含包用 `./Tunnel.Remote`（Windows 为 `Tunnel.Remote.exe`）启动。
 
 ### 1. 部署公网远端
 

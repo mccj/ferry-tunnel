@@ -1,0 +1,55 @@
+# 推送 v 开头的标签（如 v2.0.1）时：运行测试 → 按平台打包远端和本地 → 创建 GitHub Release。
+# 标签中带 “-”（如 v2.1.0-beta.1）时发布为预发布版本。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: 测试
+        run: dotnet test -c Release
+
+      - name: 打包
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+
+          # portable 为框架依赖包（需安装 ASP.NET Core 运行时，任意系统可用），其余为自包含包
+          pack() {
+            local app=$1 rid=$2
+            local name out
+            name=$(echo "$app" | tr '[:upper:]' '[:lower:]')
+            out="publish/$name-$rid"
+            if [ "$rid" = portable ]; then
+              dotnet publish "src/Tunnel.$app" -c Release -p:Version="$version" -p:DebugType=none -o "$out"
+            else
+              dotnet publish "src/Tunnel.$app" -c Release -r "$rid" --self-contained -p:Version="$version" -p:DebugType=none -o "$out"
+            fi
+            (cd "$out" && zip -qr "$GITHUB_WORKSPACE/dist/ferry-$name-$version-$rid.zip" .)
+          }
+
+          for rid in portable linux-x64 linux-arm64 win-x64; do pack Remote "$rid"; done
+          for rid in portable win-x64 linux-x64 linux-arm64 osx-arm64; do pack Local "$rid"; done
+
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt)
+
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Ferry $GITHUB_REF_NAME" --generate-notes "${flags[@]}"
