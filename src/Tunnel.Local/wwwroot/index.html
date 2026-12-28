@@ -56,6 +56,8 @@ th{color:#64748b;font-weight:500;white-space:nowrap;background:#fafbfc}
 .section.fold{cursor:pointer;user-select:none}.section.fold:hover{color:#2563eb}
 .days{display:flex;gap:10px;flex-wrap:wrap}.days label{white-space:nowrap}
 code{overflow-wrap:anywhere}
+.topo{overflow:auto}.topo svg{display:block;margin:0 auto;max-width:100%;height:auto}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:#475569}.legend span{display:inline-flex;align-items:center;gap:6px}
 @media(max-width:760px){
 #app{display:block}aside{width:100%;padding:10px}aside h1{margin:0 0 8px}
 nav{display:flex;overflow:auto}nav button{width:auto;white-space:nowrap;padding:7px 10px}
@@ -86,7 +88,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let state=null, role='admin', page='overview', remoteStatus={}, remoteLogs=[], logs=[], history=[], selectedRemote='';
 let modalOpen=false, toastTimer, filterText='', logLevel='';
 
-const pages={overview:'概览',remotes:'远端设备',mappings:'转发映射',private:'跨网络私有访问',cluster:'本地集群',certificates:'证书',logs:'日志',maintenance:'备份与设置'};
+const pages={overview:'概览',topology:'拓扑图',remotes:'远端设备',mappings:'转发映射',private:'跨网络私有访问',cluster:'本地集群',certificates:'证书',logs:'日志',maintenance:'备份与设置'};
 const typeNames={http:'HTTP 网站',https:'HTTPS 透传',tcp:'TCP',udp:'UDP'};
 const pathNames={lan:'局域网直连',relay:'远端中转',p2p:'P2P 直连',offline:'离线'};
 
@@ -150,7 +152,7 @@ async function refresh(force=false){
    const s=await api('/api/state');
    state=s.data;role=s.role;
    $('#login').hidden=true;$('#app').hidden=false;
-   if(page==='overview'||page==='remotes'){
+   if(page==='overview'||page==='remotes'||page==='topology'){
      const entries=await Promise.all(state.remotes.filter(r=>r.online).map(async r=>{
        try{return [r.deviceId,await api(`/api/remotes/${encodeURIComponent(r.deviceId)}/status`)]}catch{return [r.deviceId,null]}
      }));
@@ -173,7 +175,7 @@ function render(){
  for(const b of $('#nav').children)b.classList.toggle('active',b.dataset.page===page);
  $('#title').textContent=pages[page];
  $('#who').textContent=`${state.node.nodeName} · ${role==='admin'?'管理员':'只读'}`;
- const views={overview,remotes,mappings,private:privateView,cluster,certificates,logs:logView,maintenance};
+ const views={overview,topology,remotes,mappings,private:privateView,cluster,certificates,logs:logView,maintenance};
  const html=views[page]();
  if($('#view').dataset.page!==page||$('#view')._html!==html){
    $('#view').innerHTML=html;
@@ -221,6 +223,134 @@ function overview(){
  html+=`<div class="card"><h3>活动连接</h3>${table(['远端','映射','协议','来源 IP','本地节点','上行 / 下行','开始时间','操作'],conns,'当前没有活动连接')}</div>`;
  html+=`<div class="card"><h3>映射流量</h3>${table(['远端','远端节点','映射','连接总数','拒绝次数','上行','下行','最近错误'],
  nodes.flatMap(({n,remote})=>(n.mappings||[]).map(m=>[esc(remote.name),esc(n.nodeId),esc(m.name),m.connections,m.rejected,bytes(m.bytesIn),bytes(m.bytesOut),esc(m.lastError)])))}</div>`;
+ return html;
+}
+
+const topoColors={ok:'#16a34a',bad:'#dc2626',lan:'#2563eb',p2p:'#16a34a',relay:'#7c3aed',idle:'#94a3b8'};
+function topology(){
+ const W=168,H=56,GX=18,PAD=16,HEAD=30,GAP=48;
+ const cut=(s,n)=>{s=String(s??'');return s.length>n?s.slice(0,n-1)+'…':s};
+ const selfId=state.node.nodeId;
+ const remoteLocals={};
+ const groups=state.remotes.map(r=>{
+   const s=remoteStatus[r.deviceId];
+   const ids=[...new Set([...r.endpoints.map(e=>e.nodeId),...(s?.nodes||[]).map(n=>n.nodeId)])];
+   const nodes=ids.map(id=>{
+     const st=s?.nodes?.find(n=>n.nodeId===id),link=r.links.find(l=>l.nodeId===id);
+     for(const l of st?.locals||[])(remoteLocals[l.nodeId]??=[]).push(r.deviceId+'/'+id);
+     return {id,st,link,online:st?!st.offline:!!link?.online,leader:ids.length>1&&s?.leader===id};
+   });
+   const first=s?.nodes?.find(n=>!n.offline);
+   return {r,s,nodes,clustered:nodes.length>1,available:first?first.available!==false:r.online};
+ });
+ const locals=[{id:selfId,name:state.node.nodeName,self:true,online:true},
+   ...state.peers.map(p=>({id:p.nodeId,name:p.name,peer:p,online:p.path!=='offline'||!!remoteLocals[p.nodeId]}))];
+
+ const groupW=g=>Math.max(g.nodes.length,1)*(W+GX)-GX+PAD*2;
+ const groupH=HEAD+H+PAD*2;
+ const remoteRow=groups.reduce((a,g)=>a+groupW(g),0)+Math.max(groups.length-1,0)*GAP;
+ const localW=locals.length*(W+GX)-GX+PAD*2;
+ const width=Math.max(remoteRow,localW,560)+40;
+ const netY=16,netH=40,remoteY=groups.length?netY+netH+60:netY,localY=groups.length?remoteY+groupH+120:netY;
+ const arcSpace=locals.length>1?40+locals.length*14:16;
+ const height=localY+groupH+arcSpace;
+ const pos={};
+ const parts={groups:[],edges:[],nodes:[],labels:[]};
+
+ const nodeBox=(key,x,y,title,sub,color,tip,strong)=>{
+   pos[key]={x,y};
+   parts.nodes.push(`<g><title>${esc(tip)}</title><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="8" fill="#fff" stroke="${color}" stroke-width="${strong?2.5:1.5}"/>
+   <circle cx="${x+14}" cy="${y+19}" r="5" fill="${color}"/>
+   <text x="${x+26}" y="${y+23}" font-size="13" font-weight="600" fill="#1f2937">${esc(cut(title,13))}</text>
+   <text x="${x+12}" y="${y+43}" font-size="11" fill="#64748b">${esc(cut(sub,22))}</text></g>`);
+ };
+ const curve=(x1,y1,x2,y2,color,dash,w=1.6)=>`<path d="M${x1} ${y1} C${x1} ${(y1+y2)/2},${x2} ${(y1+y2)/2},${x2} ${y2}" fill="none" stroke="${color}" stroke-width="${w}" ${dash?`stroke-dasharray="${dash}"`:''}/>`;
+
+ // Remote clusters
+ let x=(width-remoteRow)/2;
+ const groupTops=[];
+ for(const g of groups){
+   const gw=groupW(g);
+   const label=g.clustered?`远端集群 · ${g.nodes.length} 节点${g.available?'':' · 无多数节点'}`:'单节点远端';
+   parts.groups.push(`<rect x="${x}" y="${remoteY}" width="${gw}" height="${groupH}" rx="12" fill="#f1f5ff" stroke="${g.r.online?'#c7d2fe':'#fecaca'}"/>
+   <text x="${x+PAD}" y="${remoteY+20}" font-size="13" font-weight="600" fill="#1e3a8a">${esc(cut(g.r.name,18))}</text>
+   <text x="${x+gw-PAD}" y="${remoteY+20}" font-size="11" fill="#64748b" text-anchor="end">${esc(label)}</text>`);
+   groupTops.push(x+gw/2);
+   g.nodes.forEach((n,i)=>{
+     const st=n.st;
+     const sub=st?(st.offline?'离线':`${n.leader?'主节点':g.clustered?'跟随节点':'单节点'} · ${st.version}`):(n.link?.online?'已连接':'未连接');
+     const tip=[`远端节点 ${n.id}`,n.link?.url,st&&!st.offline?`${st.machineName} · ${st.os}`:'',n.link?.online?`本节点延迟 ${n.link.latencyMs} ms`:n.link?.error].filter(Boolean).join('\n');
+     nodeBox('r:'+g.r.deviceId+'/'+n.id,x+PAD+i*(W+GX),remoteY+HEAD+PAD,n.id,sub,n.online?(n.leader?'#1d4ed8':topoColors.ok):topoColors.bad,tip,n.leader);
+   });
+   x+=gw+GAP;
+ }
+
+ // Public visitors
+ if(groups.length){
+   const nx=width/2-W/2;
+   parts.nodes.push(`<g><rect x="${nx}" y="${netY}" width="${W}" height="${netH}" rx="20" fill="#f8fafc" stroke="#94a3b8"/>
+   <text x="${width/2}" y="${netY+25}" font-size="13" fill="#334155" text-anchor="middle">公网访问者</text></g>`);
+   for(const gx of groupTops)parts.edges.push(curve(width/2,netY+netH,gx,remoteY,topoColors.idle,'',1.2));
+ }
+
+ // Local cluster
+ const lx=(width-localW)/2;
+ parts.groups.push(`<rect x="${lx}" y="${localY}" width="${localW}" height="${groupH}" rx="12" fill="#f0fdf4" stroke="#bbf7d0"/>
+ <text x="${lx+PAD}" y="${localY+20}" font-size="13" font-weight="600" fill="#14532d">${esc(cut(state.node.clusterName,18))}</text>
+ <text x="${lx+localW-PAD}" y="${localY+20}" font-size="11" fill="#64748b" text-anchor="end">本地集群 · ${locals.length} 节点</text>`);
+ locals.forEach((l,i)=>{
+   const sub=l.self?'当前节点'+(state.node.drain?' · 停止接收':''):l.online?(pathNames[l.peer.path]||'在线'):'离线';
+   const tip=[`本地节点 ${l.name}`,l.id,l.peer?.directEndpoint?`直连地址 ${l.peer.directEndpoint}`:'',l.peer?.error].filter(Boolean).join('\n');
+   nodeBox('l:'+l.id,lx+PAD+i*(W+GX),localY+HEAD+PAD,l.name,sub,l.self?'#0f766e':l.online?topoColors.ok:topoColors.bad,tip,l.self);
+ });
+
+ // Control connections: local node -> remote node
+ for(const g of groups)for(const n of g.nodes){
+   const rp=pos['r:'+g.r.deviceId+'/'+n.id];
+   const sp=pos['l:'+selfId];
+   if(n.link){
+     const c=n.link.online?topoColors.ok:topoColors.bad;
+     parts.edges.push(curve(sp.x+W/2,sp.y,rp.x+W/2,rp.y+H,c,n.link.online?'':'5 4',n.link.online?2:1.4));
+     if(n.link.online)parts.labels.push({x:(sp.x+rp.x)/2+W/2,y:(sp.y+rp.y+H)/2,text:n.link.latencyMs+' ms',color:c});
+   }
+   for(const l of n.st?.locals||[]){
+     if(l.nodeId===selfId||!pos['l:'+l.nodeId])continue;
+     const lp=pos['l:'+l.nodeId];
+     parts.edges.push(curve(lp.x+W/2,lp.y,rp.x+W/2,rp.y+H,topoColors.ok,'',1.2));
+   }
+ }
+
+ // Paths between this node and other local nodes
+ const sp=pos['l:'+selfId],base=localY+HEAD+PAD+H;
+ locals.forEach((l,i)=>{
+   if(l.self)return;
+   const p=pos['l:'+l.id],path=l.peer.path;
+   const color=topoColors[path]||topoColors.bad,depth=26+i*14;
+   const x1=sp.x+W/2,x2=p.x+W/2;
+   parts.edges.push(`<path d="M${x1} ${base} C${x1} ${base+depth},${x2} ${base+depth},${x2} ${base}" fill="none" stroke="${color}" stroke-width="1.8" ${path==='relay'?'stroke-dasharray="2 4"':path==='offline'?'stroke-dasharray="5 4"':''}/>`);
+   // Point at t=0.75 on the curve, nearer the peer, so labels of neighbouring arcs do not pile up.
+   parts.labels.push({x:x1*0.156+x2*0.844,y:base+depth*0.5625,text:pathNames[path]||path,color});
+ });
+
+ const labels=parts.labels.map(l=>`<g><rect x="${l.x-l.text.length*4-8}" y="${l.y-9}" width="${l.text.length*8+16}" height="18" rx="9" fill="#fff" stroke="${l.color}" stroke-width=".8"/>
+ <text x="${l.x}" y="${l.y+4}" font-size="11" fill="${l.color}" text-anchor="middle">${esc(l.text)}</text></g>`).join('');
+ const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="system-ui,'Microsoft YaHei',sans-serif">
+ ${parts.groups.join('')}${parts.edges.join('')}${labels}${parts.nodes.join('')}</svg>`;
+
+ const line=(c,dash)=>`<svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" stroke="${c}" stroke-width="2" ${dash?`stroke-dasharray="${dash}"`:''}/></svg>`;
+ const remoteNodes=groups.reduce((a,g)=>a+g.nodes.length,0);
+ let html=`<div class="stats">
+ <div class="stat"><span class="muted">远端设备</span><b>${groups.length}</b><span class="muted">其中集群 ${groups.filter(g=>g.clustered).length} 个</span></div>
+ <div class="stat"><span class="muted">远端节点在线</span><b>${groups.reduce((a,g)=>a+g.nodes.filter(n=>n.online).length,0)} / ${remoteNodes}</b></div>
+ <div class="stat"><span class="muted">本地节点在线</span><b>${locals.filter(l=>l.online).length} / ${locals.length}</b></div>
+ <div class="stat"><span class="muted">本节点控制连接</span><b>${state.remotes.reduce((a,r)=>a+r.links.filter(l=>l.online).length,0)} / ${state.remotes.reduce((a,r)=>a+r.links.length,0)}</b></div></div>`;
+ if(!groups.length)html+=`<div class="notice">尚未添加远端设备，下图只显示本地集群。</div>`;
+ html+=`<div class="card"><div class="topo">${svg}</div>
+ <div class="legend" style="margin-top:12px">
+ <span>${line(topoColors.ok)}本节点 / 其他本地节点到远端的控制连接（标注延迟）</span><span>${line(topoColors.bad,'5 4')}未连接</span>
+ <span>${line(topoColors.lan)}局域网直连</span><span>${line(topoColors.p2p)}P2P 直连</span><span>${line(topoColors.relay,'2 4')}远端中转</span>
+ <span><svg width="12" height="12"><rect x="1" y="1" width="10" height="10" rx="2" fill="#fff" stroke="#1d4ed8" stroke-width="2.5"/></svg>远端主节点</span></div>
+ <p class="muted" style="margin-bottom:0">本地节点之间的通信路径以当前节点的视角显示；其他本地节点到远端的连接来自远端上报，鼠标悬停节点可查看详情。</p></div>`;
  return html;
 }
 
