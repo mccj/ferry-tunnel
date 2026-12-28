@@ -31,6 +31,11 @@ await using var host = await RemoteHost.StartAsync(options);
 var rt = host.Runtime;
 var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 rt.Upgrades.RestartRequested += () => stopped.TrySetResult();
+host.Restarted += r =>
+{
+    r.Upgrades.RestartRequested += () => stopped.TrySetResult();
+    Console.WriteLine($"远端已重新加载：节点 {r.NodeId}，设备编号 {r.DeviceId}");
+};
 using var confirmUpgrade = new CancellationTokenSource();
 _ = rt.Upgrades.ConfirmStartupAsync(confirmUpgrade.Token);
 
@@ -46,11 +51,11 @@ using var watch = ChangeToken.OnChange(() => ((IConfiguration)builder.Configurat
         if (configInvalid || !builder.Configuration.GetSection("Remote").Exists())
         {
             configInvalid = false;
-            rt.Log.Warn("配置", "appsettings.json 格式错误或缺少 Remote 节，本次修改未生效");
+            host.Runtime.Log.Warn("配置", "appsettings.json 格式错误或缺少 Remote 节，本次修改未生效");
             return;
         }
         try { await host.ReloadAsync(ReadOptions()); }
-        catch (Exception ex) { rt.Log.Warn("配置", "配置修改未生效：" + ex.Message); }
+        catch (Exception ex) { host.Runtime.Log.Warn("配置", "配置修改未生效：" + ex.Message); }
     });
 });
 
@@ -97,10 +102,11 @@ using var sigterm = System.Runtime.InteropServices.PosixSignalRegistration.Creat
 await stopped.Task;
 confirmUpgrade.Cancel();
 
-if (rt.Upgrades.Requested)
+if (host.Runtime.Upgrades.Requested)
 {
+    var upgrades = host.Runtime.Upgrades;
     await host.DisposeAsync();
-    Environment.ExitCode = await rt.Upgrades.RunAsync(options);
+    Environment.ExitCode = await upgrades.RunAsync(options);
 }
 
 RemoteOptions ReadOptions()

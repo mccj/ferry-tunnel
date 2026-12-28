@@ -107,6 +107,26 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         return await PublishResult(id);
     }
 
+    [HttpPost("{id}/members/add")]
+    public async Task<IResult> MemberAdd(string id)
+    {
+        var b = await Body(HttpContext);
+        var r = await rt.Require(id).CallAsync("cluster.add", new { ticket = Str(b, "ticket") }, 90);
+        var nodeId = r.GetProperty("nodeId").GetString();
+        rt.Log.Audit($"远端设备 {id} 添加了集群节点 {nodeId}");
+        return Json(new { ok = true, message = $"节点 {nodeId} 已加入远端集群" });
+    }
+
+    [HttpPost("{id}/members/remove")]
+    public async Task<IResult> MemberRemove(string id)
+    {
+        var b = await Body(HttpContext);
+        var nodeId = Str(b, "nodeId");
+        await rt.Require(id).CallAsync("cluster.remove", new { nodeId }, 30);
+        rt.Log.Audit($"远端设备 {id} 移出了集群节点 {nodeId}");
+        return Json(new { ok = true, message = $"节点 {nodeId} 已移出远端集群" });
+    }
+
     [HttpGet("{id}/upgrade")]
     public async Task<IResult> UpgradeStatus(string id, [FromQuery] bool refresh = false) => Json(await rt.UpgradeViewAsync(id, refresh));
 

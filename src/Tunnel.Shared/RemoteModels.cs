@@ -15,6 +15,8 @@ public sealed class RemoteData
     public long Generation { get; set; }
     public RemoteConfig Config { get; set; } = new();
     public List<string> BlockedLocalNodes { get; set; } = [];
+    /// <summary>Remote cluster members (node id → control URL); empty for a remote that never formed a cluster.</summary>
+    public Dictionary<string, string> Members { get; set; } = [];
 }
 
 /// <summary>
@@ -29,6 +31,8 @@ public sealed class RemoteCommand
     public string UdpKey { get; set; } = "";
     public string PairingToken { get; set; } = "";
     public string NodeId { get; set; } = "";
+    public string Url { get; set; } = "";
+    public Dictionary<string, string>? Members { get; set; }
     public RemoteConfig? Config { get; set; }
     public string NewPairingToken { get; set; } = "";
     public DateTimeOffset NewPairingExpiresAt { get; set; }

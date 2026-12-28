@@ -289,7 +289,7 @@ function topology(){
  const localW=locals.length*(W+GX)-GX+PAD*2;
  const svcCols=Math.min(svcs.length,Math.max(4,locals.length));
  const svcRows=svcCols?Math.ceil(svcs.length/svcCols):0;
- const svcW=svcCols*(W+GX)-GX+PAD*2,svcH=HEAD+PAD*2+svcRows*H+Math.max(svcRows-1,0)*GX;
+ const svcInner=svcCols*(W+GX)-GX,svcW=Math.max(svcInner+PAD*2,320),svcH=HEAD+PAD*2+svcRows*H+Math.max(svcRows-1,0)*GX;
  const width=Math.max(remoteRow,localW,svcs.length?svcW:0,560)+40;
  const netY=16,netH=40,remoteY=groups.length?netY+netH+60:netY,localY=groups.length?remoteY+groupH+120:netY;
  const arcSpace=locals.length>1?40+locals.length*14:16;
@@ -352,7 +352,7 @@ function topology(){
    <text x="${sx+PAD}" y="${svcY+20}" font-size="13" font-weight="600" fill="#78350f">内网服务</text>
    <text x="${sx+svcW-PAD}" y="${svcY+20}" font-size="11" fill="#64748b" text-anchor="end">实际转发目标 · ${svcs.length} 个</text>`);
    svcs.forEach((s,i)=>{
-     const x=sx+PAD+(i%svcCols)*(W+GX),y=svcY+HEAD+PAD+Math.floor(i/svcCols)*(H+GX);
+     const x=sx+(svcW-svcInner)/2+(i%svcCols)*(W+GX),y=svcY+HEAD+PAD+Math.floor(i/svcCols)*(H+GX);
      const addr=(s.node?nodeName(s.node)+' 的 ':'')+s.host+':'+s.port;
      const title=s.names[0]+(s.names.length>1?` 等 ${s.names.length} 个`:'');
      const sources=s.auto?locals.filter(l=>l.online).map(l=>l.id):[...s.from];
@@ -425,12 +425,14 @@ function remotes(){
  for(const r of state.remotes){
    const s=remoteStatus[r.deviceId];
    html+=`<div class="card"><div class="top" style="margin-bottom:12px"><div><h3 style="margin:0">${esc(r.name)} ${r.online?badge('在线','ok'):badge('离线','bad')}</h3><div class="muted">设备编号 ${esc(r.deviceId)}</div></div>
-   <div>${edit('远端设置','remoteSettings:'+r.deviceId)}${edit('升级','upgradeRemote:'+r.deviceId)}${edit('修改名称','editRemote:'+r.deviceId)}${edit('解除绑定','removeRemote:'+r.deviceId,'small danger')}</div></div>`;
+   <div>${edit('添加节点','addMember:'+r.deviceId)}${edit('远端设置','remoteSettings:'+r.deviceId)}${edit('升级','upgradeRemote:'+r.deviceId)}${edit('修改名称','editRemote:'+r.deviceId)}${edit('解除绑定','removeRemote:'+r.deviceId,'small danger')}</div></div>`;
    if(r.publishError)html+=`<div class="notice">${esc(r.publishError)}</div>`;
    const ids=[...new Set([...r.links.map(l=>l.nodeId),...(s?.nodes||[]).map(n=>n.nodeId)])].sort();
    html+=table(['远端节点','地址','连接','延迟','服务器','系统','版本','集群角色','资源','操作'],ids.map(id=>{
      const l=r.links.find(x=>x.nodeId===id),n=s?.nodes?.find(x=>x.nodeId===id),ep=r.endpoints.find(e=>e.nodeId===id);
-     const ops=edit('编辑',`editNode:${r.deviceId}:${id}`)+(ep&&r.endpoints.length>1?edit('移除',`removeNode:${r.deviceId}:${id}`,'small danger'):'');
+     const member=n&&s.nodes.length>1;
+     const ops=edit('编辑',`editNode:${r.deviceId}:${id}`)+(member?edit('移出集群',`removeMember:${r.deviceId}:${id}`,'small danger'):
+       ep&&r.endpoints.length>1?edit('移除',`removeNode:${r.deviceId}:${id}`,'small danger'):'');
      const conn=l?(l.online?badge('已连接','ok'):badge('未连接','bad')+(l.error?`<div class="muted">${esc(l.error)}</div>`:'')):'-';
      const info=!n?['-','-','-','-','-']:n.offline?[badge('离线','bad'),'-','-','-','-']:
        [esc(n.machineName),esc(n.os),esc(n.version),esc(n.clustered?(n.leader===n.nodeId?'主节点':'跟随节点'):'单节点'),esc(`${n.processors} CPU / ${bytes(n.memory)}`)];
@@ -834,6 +836,16 @@ async function act(action){
    return form(`编辑远端节点 ${node}`,[
     {k:'url',label:'控制地址',full:true,placeholder:'http://地址:端口',help:'远端公布的地址不可达时才需要手动填写；留空则恢复使用远端公布的地址。UDP 地址由远端自动提供，无需配置。'}
    ],{url},v=>api('/api/remotes/node',{id:rid,nodeId:node,url:v.url.trim()}));
+ }
+ case 'addMember':
+   return form(`为 ${remote.name} 添加远端集群节点`,[
+    {k:'ticket',label:'新远端的加密请求信息',type:'textarea',full:true,required:true,help:'在新服务器上安装并启动远端程序，从它的首页、控制台或数据目录的 ticket-v2.txt 复制加密请求信息。新节点自动获得集群身份并同步绑定和配置，其他节点自动更新成员列表，无需修改配置文件。'}
+   ],{},v=>api(`/api/remotes/${encodeURIComponent(id)}/members/add`,{ticket:v.ticket.trim()}),
+   '<div class="notice" style="grid-column:1/-1">远端集群按多数派工作，建议使用 3 台或更多奇数台。只有 2 台时任意一台离线，集群都会暂停转发和配置修改。新远端需要能被现有节点访问到控制端口，加入通常在几秒内完成。</div>');
+ case 'removeMember':{
+   const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
+   if(!confirm(`将节点 ${node} 移出远端集群 ${remoteName(rid)}？\n该节点会清除集群身份、绑定和配置，恢复为未绑定的单台远端；其他节点自动更新成员列表。`))return;
+   return done(await api(`/api/remotes/${encodeURIComponent(rid)}/members/remove`,{nodeId:node}));
  }
  case 'removeNode':{
    const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];

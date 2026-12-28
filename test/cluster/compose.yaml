@@ -1,5 +1,6 @@
 # 本机 Docker 集群测试：3 台远端组成远端集群，3 个本地节点组成本地集群，whoami 作为内网服务。
-# 容器不挂载数据卷，docker compose down 后全部重置。使用 setup.ps1 一键启动并完成绑定。
+# 远端各自以单台方式启动，由 setup.ps1 在本地管理台中绑定 r1 并把 r2、r3 添加为集群节点（与实际部署相同，无需集群配置）。
+# 容器不挂载数据卷，docker compose down 后全部重置。
 name: ferry-cluster
 
 # 只有 r1 构建镜像，其他服务复用：同时构建多个服务时 Compose 改用 bake，bake 不支持路径中的中文
@@ -12,7 +13,6 @@ x-remote: &remote
 
 x-remote-env: &remote-env
   Remote__DataDirectory: /data
-  Remote__ClusterSecret: ferry-cluster-test-secret-0123456789
 
 x-local: &local
   image: ferry-tunnel:cluster-test
@@ -42,8 +42,6 @@ services:
       <<: *remote-env
       Remote__NodeId: r1
       Remote__PublicHost: r1
-      Remote__Peers__0: r2=http://r2:19001
-      Remote__Peers__1: r3=http://r3:19001
     ports: ["127.0.0.1:29001:19001", "127.0.0.1:28081:18080"]
 
   r2:
@@ -53,8 +51,6 @@ services:
       <<: *remote-env
       Remote__NodeId: r2
       Remote__PublicHost: r2
-      Remote__Peers__0: r1=http://r1:19001
-      Remote__Peers__1: r3=http://r3:19001
     ports: ["127.0.0.1:29002:19001", "127.0.0.1:28082:18080"]
     depends_on: [r1]
 
@@ -65,8 +61,6 @@ services:
       <<: *remote-env
       Remote__NodeId: r3
       Remote__PublicHost: r3
-      Remote__Peers__0: r1=http://r1:19001
-      Remote__Peers__1: r2=http://r2:19001
     ports: ["127.0.0.1:29003:19001", "127.0.0.1:28083:18080"]
     depends_on: [r1]
 

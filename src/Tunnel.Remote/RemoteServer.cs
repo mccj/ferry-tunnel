@@ -106,15 +106,25 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
         Log.Init(DataDir);
         Upgrades = new UpgradeManager(this);
 
-        var identityPath = Path.Combine(DataDir, "identity-v2.json");
-        var clustered = options.Peers.Count > 0;
-        if (clustered && (string.IsNullOrWhiteSpace(options.ClusterSecret) || options.ClusterSecret.Length < 16))
+        var statePath = Path.Combine(DataDir, "remote-v2.json");
+        var cluster = File.Exists(ClusterPath) ? Store.Load<RemoteClusterFile>(ClusterPath) : null;
+        if (cluster is { Leave: true })
+        {
+            foreach (var f in new[] { IdentityPath, statePath, ClusterPath, Path.Combine(DataDir, "ticket-v2.txt") })
+                try { File.Delete(f); } catch { }
+            cluster = null;
+            Log.Warn("集群", "本节点已被移出远端集群，已清除集群身份和状态，恢复为未绑定的单台远端");
+        }
+
+        // Clusters formed with ClusterSecret/Peers in appsettings.json (before membership was managed from the console) migrate once.
+        var legacy = cluster == null && options.Peers.Count > 0;
+        if (legacy && (string.IsNullOrWhiteSpace(options.ClusterSecret) || options.ClusterSecret.Length < 16))
             throw new ArgumentException("远端集群必须设置至少 16 个字符的 ClusterSecret");
-        if (clustered && string.IsNullOrWhiteSpace(options.NodeId))
+        if (legacy && string.IsNullOrWhiteSpace(options.NodeId))
             throw new ArgumentException("远端集群必须设置唯一的 NodeId");
 
         RemoteIdentityFile idFile;
-        if (clustered)
+        if (legacy)
         {
             idFile = new RemoteIdentityFile
             {
@@ -122,10 +132,11 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
                 PrivateKey = Identity.FromSecret(options.ClusterSecret),
                 NodeId = options.NodeId
             };
+            Store.Save(IdentityPath, idFile);
         }
         else
         {
-            idFile = Store.Load<RemoteIdentityFile>(identityPath);
+            idFile = Store.Load<RemoteIdentityFile>(IdentityPath);
             if (string.IsNullOrEmpty(idFile.DeviceId))
             {
                 idFile = new RemoteIdentityFile
@@ -134,14 +145,33 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
                     PrivateKey = Identity.Generate(),
                     NodeId = string.IsNullOrWhiteSpace(options.NodeId) ? "remote-1" : options.NodeId
                 };
-                Store.Save(identityPath, idFile);
+                Store.Save(IdentityPath, idFile);
             }
-            if (!string.IsNullOrWhiteSpace(options.NodeId)) idFile.NodeId = options.NodeId;
+            // Inside a cluster the node id was assigned when joining and must stay unique.
+            if (cluster == null && !string.IsNullOrWhiteSpace(options.NodeId)) idFile.NodeId = options.NodeId;
         }
 
         DeviceId = idFile.DeviceId;
         NodeId = idFile.NodeId;
         Identity = new Identity(idFile.PrivateKey);
+        _privateKey = idFile.PrivateKey;
+
+        if (legacy)
+        {
+            var url = SelfEndpoint().Url;
+            cluster = new RemoteClusterFile { Secret = options.ClusterSecret, Members = options.ParsePeers(), SelfUrl = url };
+            cluster.Members[NodeId] = url;
+            Store.Save(ClusterPath, cluster);
+            Log.Info("集群", "已将 appsettings.json 中的 ClusterSecret 和 Peers 迁移到数据目录，之后可从配置文件中删除，集群成员改在本地管理台管理");
+        }
+        if (cluster is { ResetState: true })
+        {
+            try { File.Delete(statePath); } catch { }
+            cluster.ResetState = false;
+            Store.Save(ClusterPath, cluster);
+        }
+        _cluster = cluster;
+        var clustered = legacy;
 
         var initial = new RemoteData
         {
@@ -165,8 +195,8 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
         if (initial.Config.Settings.ShowSystemInfo && string.IsNullOrEmpty(initial.Config.Settings.SystemInfoPasswordHash))
             throw new ArgumentException("开启远端系统信息必须设置 SystemInfoPassword");
 
-        var transport = new ClusterTransport(string.IsNullOrEmpty(options.ClusterSecret) ? C.Id(32) : options.ClusterSecret, options.ParsePeers());
-        Consensus = new Consensus(NodeId, Path.Combine(DataDir, "remote-v2.json"), initial, transport, Log);
+        var transport = new ClusterTransport(cluster?.Secret ?? C.Id(32), PeersOf(cluster?.Members));
+        Consensus = new Consensus(NodeId, statePath, initial, transport, Log, cluster?.Joining == true);
         _globalLimiter = new RateLimiter(() => Consensus.State.Config.Settings.BandwidthKbps);
         Consensus.Applied += OnApplied;
     }
@@ -189,6 +219,7 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
 
     private void OnApplied(RemoteData state)
     {
+        SyncMembers(state);
         foreach (var kv in Locals)
         {
             var c = kv.Value;
@@ -310,6 +341,8 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
 
             mux.Handler = async (method, data) =>
             {
+                // Sent by a remote cluster node holding this remote's ticket; the pairing token is checked instead of a local login.
+                if (method == "cluster.join" && conn == null) return JoinCluster(data.As<ClusterJoinRequest>());
                 if (method == "auth")
                 {
                     if (conn != null) throw new InvalidOperationException("连接已认证");
@@ -517,6 +550,11 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
                 var payload = data.GetProperty("payload").GetString() ?? "";
                 return await ForwardSyncAsync(c.Info.NodeId, target, payload);
             }
+            case "cluster.add":
+                return await AddMemberAsync(data.GetProperty("ticket").GetString() ?? "");
+            case "cluster.remove":
+                await RemoveMemberAsync(data.GetProperty("nodeId").GetString() ?? "");
+                return true;
             case "upgrade.status":
                 return Upgrades.Status();
             case "upgrade.begin":
@@ -668,6 +706,7 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
                 else if (available && !wasAvailable) Log.Info("集群", "远端集群恢复多数节点");
                 wasAvailable = available;
 
+                await MaintainMembershipAsync();
                 if (Consensus.Clustered)
                 {
                     foreach (var p in Consensus.Transport.Peers.Keys)

@@ -137,6 +137,12 @@ public sealed partial class RemoteRuntime
     {
         switch (m.Type)
         {
+            case "ping":
+                return new RaftMessage { Success = true };
+            case "leave":
+                if (!Consensus.Transport.Peers.ContainsKey(m.From)) return new RaftMessage { Error = "不是远端集群成员" };
+                Leave();
+                return new RaftMessage { Success = true };
             case "endpoint":
                 _peerEndpoints[m.From] = m.Data.As<EndpointInfo>();
                 return new RaftMessage { Success = true, Data = J.E(SelfEndpoint()) };
@@ -268,7 +274,7 @@ public sealed partial class RemoteRuntime
             ws.Options.SetRequestHeader("X-Cluster-Node", NodeId);
             ws.Options.SetRequestHeader("X-Cluster-Time", time);
             ws.Options.SetRequestHeader("X-Cluster-Nonce", nonce);
-            ws.Options.SetRequestHeader("X-Cluster-Auth", C.Mac(Options.ClusterSecret, $"link|{NodeId}|{peer}|{time}|{nonce}"));
+            ws.Options.SetRequestHeader("X-Cluster-Auth", C.Mac(ClusterSecret ?? "", $"link|{NodeId}|{peer}|{time}|{nonce}"));
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -293,9 +299,9 @@ public sealed partial class RemoteRuntime
 
     public bool VerifyClusterLink(string from, string time, string nonce, string auth)
     {
-        if (!Consensus.Clustered || !Consensus.Transport.Peers.ContainsKey(from)) return false;
+        if (ClusterSecret is not { } secret || !Consensus.Transport.Peers.ContainsKey(from)) return false;
         if (!long.TryParse(time, out var t) || Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - t) > 120) return false;
-        if (!C.Eq(auth, C.Mac(Options.ClusterSecret, $"link|{from}|{NodeId}|{time}|{nonce}"))) return false;
+        if (!C.Eq(auth, C.Mac(secret, $"link|{from}|{NodeId}|{time}|{nonce}"))) return false;
         if (_linkNonces.Count > 1000)
             foreach (var kv in _linkNonces)
                 if (t - kv.Value > 120) _linkNonces.TryRemove(kv.Key, out _);

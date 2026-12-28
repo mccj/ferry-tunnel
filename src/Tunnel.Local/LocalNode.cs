@@ -353,15 +353,12 @@ public sealed partial class LocalRuntime : IAsyncDisposable
     {
         var device = Get<RemoteDevice>("remote", remoteId);
         if (device == null) return;
-        var merged = device.Endpoints.ToList();
-        foreach (var ep in endpoints)
-        {
-            var idx = merged.FindIndex(e => e.NodeId == ep.NodeId);
-            if (idx < 0) merged.Add(ep);
-            else merged[idx] = device.Merge(merged[idx], ep);
-        }
+        // The announcement lists every member of the remote cluster, so nodes missing from it were removed.
+        var merged = endpoints.OrderBy(e => e.NodeId, StringComparer.Ordinal)
+            .Select(ep => device.Endpoints.FirstOrDefault(e => e.NodeId == ep.NodeId) is { } cur ? device.Merge(cur, ep) : ep).ToList();
+        device.PinnedNodes.RemoveAll(n => merged.All(e => e.NodeId != n));
         if (merged.Count == device.Endpoints.Count &&
-            merged.Zip(device.Endpoints).All(p => p.First.Url == p.Second.Url && p.First.UdpHost == p.Second.UdpHost && p.First.UdpPort == p.Second.UdpPort))
+            merged.Zip(device.Endpoints).All(p => p.First.NodeId == p.Second.NodeId && p.First.Url == p.Second.Url && p.First.UdpHost == p.Second.UdpHost && p.First.UdpPort == p.Second.UdpPort))
             return;
         device.Endpoints = merged;
         try

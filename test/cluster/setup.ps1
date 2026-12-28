@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
-  本机 Docker 集群测试：启动 3 台远端（远端集群）、3 个本地节点（本地集群）和 whoami 内网服务，
-  然后在本地 l1 上绑定远端集群、创建 HTTP 映射，并从每台远端验证访问。
+  本机 Docker 集群测试：启动 3 台远端、3 个本地节点（本地集群）和 whoami 内网服务，
+  然后在本地 l1 上绑定 r1、把 r2 和 r3 添加为远端集群节点、创建 HTTP 映射，并从每台远端验证访问。
 
 .EXAMPLE
   .\setup.ps1            # 编译当前源码、启动并完成绑定
@@ -54,9 +54,17 @@ function Api([string]$path, $body, [string]$Base = $admin, $Session = $script:se
     Invoke-RestMethod @p
 }
 
+function Read-Ticket([string]$service) {
+    $ticket = (Compose exec -T $service cat /data/ticket-v2.txt) | Where-Object { $_ -like 'NWT2.*' } | Select-Object -First 1
+    if (-not $ticket) { throw "无法从 $service 读取加密请求信息" }
+    $ticket
+}
+
 if ($NoBuild) { Compose up -d } else { Compose up -d --build }
 
-Wait-Until '远端集群选出主节点' { (Invoke-WebRequest 'http://127.0.0.1:29001/healthz' -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200 }
+foreach ($port in 29001, 29002, 29003) {
+    Wait-Until "远端控制端口 $port 启动" { (Invoke-WebRequest "http://127.0.0.1:$port/healthz" -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200 }
+}
 Wait-Until '本地 l1 管理台启动' { (Invoke-WebRequest "$admin/healthz" -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200 }
 
 $session = Login $admin
@@ -64,14 +72,22 @@ $session = Login $admin
 $state = (Api '/api/state').data
 $remote = $state.remotes | Select-Object -First 1
 if (-not $remote) {
-    $ticket = (Compose exec -T r1 cat /data/ticket-v2.txt) | Where-Object { $_ -like 'NWT2.*' } | Select-Object -First 1
-    if (-not $ticket) { throw '无法从 r1 读取加密请求信息' }
-    $id = (Api '/api/remotes/add' @{ ticket = $ticket; name = '测试远端集群' }).deviceId
-    Write-Host "已绑定远端集群，设备编号 $id"
+    $id = (Api '/api/remotes/add' @{ ticket = (Read-Ticket r1); name = '测试远端集群' }).deviceId
+    Write-Host "已绑定远端 r1，设备编号 $id"
     $state = (Api '/api/state').data
     $remote = $state.remotes | Where-Object deviceId -eq $id
 }
-Wait-Until '本地 l1 连接全部远端节点' { ((Api '/api/state').data.remotes[0].links | Where-Object online).Count -ge 3 }
+$id = $remote.deviceId
+Wait-Until '本地 l1 连接远端' { @((Api '/api/state').data.remotes[0].links | Where-Object online).Count -ge 1 }
+
+# 与实际部署相同：在管理台中用新远端的加密请求信息添加集群节点，其他节点自动更新成员
+$members = @((Api "/api/remotes/$id/status").nodes | ForEach-Object { $_.nodeId })
+foreach ($node in 'r2', 'r3') {
+    if ($members -contains $node) { continue }
+    $r = Api "/api/remotes/$id/members/add" @{ ticket = (Read-Ticket $node) }
+    Write-Host $r.message
+}
+Wait-Until '本地 l1 连接全部远端节点' { @((Api '/api/state').data.remotes[0].links | Where-Object online).Count -ge 3 }
 
 if (-not ($state.mappings | Where-Object { $_.mapping.name -eq 'whoami' })) {
     $mapping = @{

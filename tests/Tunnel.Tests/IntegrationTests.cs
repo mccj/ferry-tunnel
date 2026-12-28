@@ -464,27 +464,23 @@ public sealed class IntegrationTests : IAsyncLifetime
             opts[i].NodeId = "r" + (i + 1);
             opts[i].BindAddress = "127.0.0." + (i + 1);
             opts[i].PublicHost = opts[i].BindAddress;
-            opts[i].ClusterSecret = "remote-cluster-secret-123456";
         }
-        for (var i = 0; i < 3; i++)
-            for (var j = 0; j < 3; j++)
-                if (i != j) opts[i].Peers.Add($"{opts[j].NodeId}=http://{opts[j].PublicHost}:{opts[j].ControlPort}");
 
         var rs = new List<RemoteHost>();
         foreach (var o in opts) rs.Add(await StartRemote(o));
-        await Until(() => rs.All(r => r.Runtime.Consensus.Available), 30, "远端集群未就绪");
 
-        var a = await StartLocal("a");
-        var b = await StartLocal("b");
+        var owner = await StartLocal("a");
+        var loser = await StartLocal("b");
         using var echo = new Echo();
 
-        var results = await Task.WhenAll(
-            TryAdd(a, rs[0]),
-            TryAdd(b, rs[1]));
-        Assert.Equal(1, results.Count(x => x));
-        var owner = results[0] ? a : b;
-        var device = rs[0].Runtime.DeviceId;
+        // The cluster is formed from the console: each new remote's ticket is handed to the bound remote.
+        var device = (await Add(owner, rs[0])).DeviceId;
+        await Until(() => owner.Runtime.Connected(device).Count == 1);
+        foreach (var r in rs.Skip(1))
+            await owner.Runtime.Require(device).CallAsync("cluster.add", new { ticket = r.Runtime.CreateTicket().Ticket }, 90);
+        await Until(() => rs.All(r => r.Runtime.DeviceId == device && r.Runtime.Consensus.Available && r.Runtime.Consensus.Transport.Peers.Count == 2), 30, "远端集群未就绪");
         await Until(() => owner.Runtime.Connected(device).Count == 3, 30, "本地未连接全部远端节点");
+        await Assert.ThrowsAnyAsync<Exception>(() => Add(loser, rs[1]));
 
         var port = Port();
         await Save(owner, device, Map("tcp", echo.TcpPort, port));
@@ -501,6 +497,7 @@ public sealed class IntegrationTests : IAsyncLifetime
         }
 
         var leader = rs.First(r => r.Runtime.Consensus.IsLeader);
+        var dead = leader.Runtime.NodeId;
         await leader.DisposeAsync();
         _remotes.Remove(leader);
         rs.Remove(leader);
@@ -519,13 +516,24 @@ public sealed class IntegrationTests : IAsyncLifetime
             Assert.Equal("after", Encoding.UTF8.GetString(buf));
         }
 
-        var loser = results[0] ? b : a;
-        await Assert.ThrowsAnyAsync<Exception>(() => Add(loser, rs[0]));
-    }
-
-    private static async Task<bool> TryAdd(LocalHost l, RemoteHost r)
-    {
-        try { await Add(l, r); return true; }
-        catch { return false; }
+        // Removing members: first the dead node, then a running one, which resets itself to an unbound standalone remote.
+        await owner.Runtime.Require(device).CallAsync("cluster.remove", new { nodeId = dead }, 30);
+        await Until(() => rs.All(r => !r.Runtime.Consensus.State.Members.ContainsKey(dead) && r.Runtime.Consensus.Transport.Peers.Count == 1), 30, "移出离线节点后成员未更新");
+        var keep = rs[0];
+        var removed = rs[1];
+        await owner.Runtime.Require(device).CallAsync("cluster.remove", new { nodeId = removed.Runtime.NodeId }, 30);
+        await Until(() => removed.Runtime.DeviceId != device && removed.Runtime.ClusterSecret == null, 30, "被移出的节点未恢复为单台远端");
+        Assert.True(string.IsNullOrEmpty(removed.Runtime.Consensus.State.OwnerClusterId));
+        await Until(() => keep.Runtime.Consensus.Available && !keep.Runtime.Consensus.Clustered, 30, "剩余节点未恢复为单节点");
+        await Until(() => owner.Runtime.Get<RemoteDevice>("remote", device)!.Endpoints.Select(e => e.NodeId).SequenceEqual([keep.Runtime.NodeId]), 30, "本地未更新远端节点列表");
+        using (var c = new TcpClient())
+        {
+            await c.ConnectAsync(keep.Runtime.Options.PublicHost, second);
+            using var cts = new CancellationTokenSource(10000);
+            await c.GetStream().WriteAsync("single"u8.ToArray(), cts.Token);
+            var buf = new byte[6];
+            await c.GetStream().ReadExactlyAsync(buf, cts.Token);
+            Assert.Equal("single", Encoding.UTF8.GetString(buf));
+        }
     }
 }

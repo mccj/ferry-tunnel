@@ -10,7 +10,9 @@ namespace Tunnel.Remote;
 public sealed class RemoteHost : IAsyncDisposable
 {
     public WebApplication App { get; private set; } = null!;
-    public RemoteRuntime Runtime { get; }
+    public RemoteRuntime Runtime { get; private set; }
+    /// <summary>Raised after the runtime was rebuilt from disk (joined or left a remote cluster).</summary>
+    public event Action<RemoteRuntime>? Restarted;
     private readonly SessionStore _sessions = new();
     private X509Certificate2? _certificate;
     private readonly bool _quiet;
@@ -31,6 +33,7 @@ public sealed class RemoteHost : IAsyncDisposable
         host.App = host.BuildControl(options.BindAddress, options.ControlPort, host._certificate);
         try
         {
+            host.Attach(rt);
             rt.Start();
             await host.App.StartAsync();
             return host;
@@ -40,6 +43,33 @@ public sealed class RemoteHost : IAsyncDisposable
             await host.DisposeAsync();
             throw;
         }
+    }
+
+    private void Attach(RemoteRuntime rt) => rt.RestartRequested += () => _ = Task.Run(RestartAsync);
+
+    private async Task RestartAsync()
+    {
+        await _reloadLock.WaitAsync();
+        try
+        {
+            if (_cts.IsCancellationRequested) return;
+            var options = Runtime.Options;
+            await Runtime.DisposeAsync();
+            await StopAsync(App);
+            Runtime = new RemoteRuntime(options);
+            App = BuildControl(options.BindAddress, options.ControlPort, _certificate);
+            Attach(Runtime);
+            Runtime.Start();
+            await App.StartAsync();
+            Runtime.WriteTicketFiles();
+            Restarted?.Invoke(Runtime);
+        }
+        catch (Exception ex)
+        {
+            if (!_quiet) Console.Error.WriteLine("远端重启失败：" + ex.Message);
+            Environment.Exit(1);
+        }
+        finally { _reloadLock.Release(); }
     }
 
     private static WebApplicationBuilder CreateBuilder(bool quiet)
@@ -99,8 +129,6 @@ public sealed class RemoteHost : IAsyncDisposable
             if (next.NodeId != cur.NodeId) restart.Add("NodeId");
             if (!string.Equals(Path.GetFullPath(next.DataDirectory), Path.GetFullPath(cur.DataDirectory), StringComparison.OrdinalIgnoreCase))
                 restart.Add("DataDirectory");
-            if (next.ClusterSecret != cur.ClusterSecret) restart.Add("ClusterSecret");
-            if (!next.Peers.SequenceEqual(cur.Peers)) restart.Add("Peers");
             if (restart.Count > 0)
                 Runtime.Log.Warn("配置", $"{string.Join("、", restart)} 修改后需要重启远端程序才能生效");
             if (next.ShowSystemInfo != cur.ShowSystemInfo || next.SystemInfoPassword != cur.SystemInfoPassword)
@@ -129,7 +157,6 @@ public sealed class RemoteHost : IAsyncDisposable
             var previous = (cur.BindAddress, cur.ControlPort, cur.PublicHost, cur.PublicUrl, cur.ControlCertificatePath, cur.ControlCertificatePassword);
             var oldCertificate = _certificate;
             var bindChanged = next.BindAddress != cur.BindAddress;
-            var portChanged = next.ControlPort != cur.ControlPort;
 
             (cur.BindAddress, cur.ControlPort, cur.PublicHost, cur.PublicUrl, cur.ControlCertificatePath, cur.ControlCertificatePassword) =
                 (next.BindAddress, next.ControlPort, next.PublicHost, next.PublicUrl, next.ControlCertificatePath, next.ControlCertificatePassword);
@@ -161,8 +188,6 @@ public sealed class RemoteHost : IAsyncDisposable
             if (certChanged) oldCertificate?.Dispose();
 
             Runtime.Log.Info("配置", $"远端配置已更新：监听 {Net.HostPort(cur.BindAddress, cur.ControlPort)}，连接地址 {Runtime.SelfEndpoint().Url}");
-            if (portChanged && Runtime.Consensus.Clustered)
-                Runtime.Log.Warn("配置", "控制端口已修改，请同步修改其他远端节点 Peers 中本节点的地址");
         }
         finally { _reloadLock.Release(); }
     }
@@ -241,7 +266,7 @@ public sealed class RemoteHost : IAsyncDisposable
 
         app.MapPost("/cluster/rpc", async (HttpContext ctx) =>
         {
-            if (!rt.Consensus.Clustered) return Results.NotFound();
+            if (rt.ClusterSecret == null) return Results.NotFound();
             using var ms = new MemoryStream();
             await ctx.Request.Body.CopyToAsync(ms);
             RaftMessage message;

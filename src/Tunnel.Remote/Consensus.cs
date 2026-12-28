@@ -52,21 +52,30 @@ public sealed class ClusterTransport : IDisposable
     {
         Timeout = TimeSpan.FromSeconds(20)
     };
-    private readonly byte[] _key;
+    private volatile byte[] _key;
+    private volatile IReadOnlyDictionary<string, string> _peers;
     private readonly ConcurrentDictionary<string, long> _nonces = new();
-    public Dictionary<string, string> Peers { get; }
+    public IReadOnlyDictionary<string, string> Peers => _peers;
     public Func<string, bool>? Blocked { get; set; }
 
     public ClusterTransport(string secret, Dictionary<string, string> peers)
     {
         _key = C.Key(secret, "remote-cluster-http");
-        Peers = peers;
+        _peers = peers;
     }
+
+    public void SetSecret(string secret) => _key = C.Key(secret, "remote-cluster-http");
+    public void SetPeers(Dictionary<string, string> peers) => _peers = peers;
 
     public async Task<RaftMessage> SendAsync(string peer, RaftMessage m, CancellationToken ct = default)
     {
         if (Blocked?.Invoke(peer) == true) throw new IOException("集群节点不可达");
         if (!Peers.TryGetValue(peer, out var url)) throw new IOException("未知集群节点");
+        return await SendToAsync(url, m, ct);
+    }
+
+    public async Task<RaftMessage> SendToAsync(string url, RaftMessage m, CancellationToken ct = default)
+    {
         m.Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         m.Nonce = C.Id(16);
         var body = C.Seal(_key, JsonSerializer.SerializeToUtf8Bytes(m, J.Opt));
@@ -127,20 +136,25 @@ public sealed class Consensus : IDisposable
     private long _leaderQuorumTime;
     private long _followerActiveTime;
     private TaskCompletionSource _changed = NewSignal();
+    private volatile bool _joining;
 
     public string NodeId { get; }
     public ClusterTransport Transport { get; }
     public bool Clustered => Transport.Peers.Count > 0;
     public event Action<RemoteData>? Applied;
 
+    /// <summary>A freshly joined node holds no state yet; it must not start elections until the leader has replicated to it.</summary>
+    public bool Joining { get => _joining; set => _joining = value; }
+
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public Consensus(string nodeId, string path, RemoteData initial, ClusterTransport transport, EventLog log)
+    public Consensus(string nodeId, string path, RemoteData initial, ClusterTransport transport, EventLog log, bool joining = false)
     {
         NodeId = nodeId;
         _path = path;
         Transport = transport;
         _log = log;
+        _joining = joining;
         if (File.Exists(path)) _db = Store.Load<RaftDisk>(path);
         else
         {
@@ -154,7 +168,7 @@ public sealed class Consensus : IDisposable
 
     public void Start()
     {
-        if (!Clustered)
+        if (!Clustered && !_joining)
         {
             lock (_gate)
             {
@@ -167,7 +181,8 @@ public sealed class Consensus : IDisposable
                 Save();
             }
         }
-        else _ = Task.Run(Loop);
+        // Membership can change at runtime, so the loop runs even for a single node.
+        _ = Task.Run(Loop);
     }
 
     private void Save() => Store.Save(_path, _db);
@@ -186,6 +201,9 @@ public sealed class Consensus : IDisposable
     }
 
     private void ResetElection() => _electionDeadline = Environment.TickCount64 + Random.Shared.Next(1400, 2600);
+
+    /// <summary>Called when this node became the only member: it can take over without waiting for the election timeout.</summary>
+    public void ElectNow() { lock (_gate) _electionDeadline = 0; }
 
     private void Signal()
     {
@@ -249,7 +267,7 @@ public sealed class Consensus : IDisposable
                             lastHeartbeat = now;
                         }
                     }
-                    else if (now >= _electionDeadline)
+                    else if (!_joining && now >= _electionDeadline)
                     {
                         elect = true;
                         ResetElection();
@@ -278,6 +296,14 @@ public sealed class Consensus : IDisposable
         }
 
         var votes = 1;
+        lock (_gate)
+        {
+            if (votes >= Majority)
+            {
+                if (_db.Term == req.Term && !_isLeader) BecomeLeader();
+                return;
+            }
+        }
         var tasks = Transport.Peers.Keys.Select(async p =>
         {
             try
@@ -311,6 +337,13 @@ public sealed class Consensus : IDisposable
         _db.Log.Add(new RaftEntry { Index = LastIndex + 1, Term = _db.Term, Command = new RemoteCommand { Type = "noop" } });
         Save();
         _log.Info("集群", $"节点 {NodeId} 成为远端集群主节点，任期 {_db.Term}");
+        if (!Clustered)
+        {
+            _commit = LastIndex;
+            Apply();
+            _ready = true;
+            return;
+        }
         _ = Task.Run(Broadcast);
     }
 
@@ -495,6 +528,19 @@ public sealed class Consensus : IDisposable
                 CheckOwner(s, c);
                 s.BlockedLocalNodes.Remove(c.NodeId);
                 break;
+            case "members":
+                if (s.Members.Count > 0) return;
+                s.Members = c.Members is { Count: > 0 } ? new(c.Members) : throw new InvalidOperationException("缺少集群成员");
+                break;
+            case "member.set":
+                if (string.IsNullOrWhiteSpace(c.NodeId) || string.IsNullOrWhiteSpace(c.Url)) throw new InvalidOperationException("缺少节点编号或地址");
+                s.Members[c.NodeId] = c.Url;
+                break;
+            case "member.remove":
+                if (!s.Members.ContainsKey(c.NodeId)) throw new InvalidOperationException("远端集群中没有节点 " + c.NodeId);
+                if (s.Members.Count <= 1) throw new InvalidOperationException("远端集群至少需要保留一个节点");
+                s.Members.Remove(c.NodeId);
+                break;
             default:
                 throw new InvalidOperationException("未知操作");
         }
@@ -636,6 +682,10 @@ public sealed class Consensus : IDisposable
 
         lock (_gate)
         {
+            // A removed node still holds the secret; ignoring it keeps its stale terms from disrupting the cluster.
+            if (m.Type is "vote" or "append" or "snapshot" && !Transport.Peers.ContainsKey(m.From))
+                return new RaftMessage { Term = _db.Term, Error = "不是远端集群成员" };
+
             if (m.Type == "vote")
             {
                 if (m.Term < _db.Term) return new RaftMessage { Term = _db.Term };

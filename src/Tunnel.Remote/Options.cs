@@ -14,6 +14,7 @@ public sealed class RemoteOptions
     public bool ShowSystemInfo { get; set; }
     public string SystemInfoPassword { get; set; } = "";
     public string DataDirectory { get; set; } = "data";
+    // Only read to migrate clusters configured in appsettings.json by older versions; membership is now managed from the local console.
     public string ClusterSecret { get; set; } = "";
     public List<string> Peers { get; set; } = [];
     public string ControlCertificatePath { get; set; } = "";
