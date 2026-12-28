@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Tunnel.Shared/Tunnel.Shared.csproj" />
+    <Project Path="src/Tunnel.Remote/Tunnel.Remote.csproj" />
+    <Project Path="src/Tunnel.Local/Tunnel.Local.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Tunnel.Tests/Tunnel.Tests.csproj" />
+  </Folder>
+</Solution>

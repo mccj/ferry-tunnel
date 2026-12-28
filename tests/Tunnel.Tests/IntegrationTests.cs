@@ -1,0 +1,531 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using Tunnel.Local;
+using Tunnel.Remote;
+using Tunnel.Shared;
+using Xunit;
+
+namespace Tunnel.Tests;
+
+public sealed class IntegrationTests : IAsyncLifetime
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "nwt-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly List<RemoteHost> _remotes = [];
+    private readonly List<LocalHost> _locals = [];
+    private readonly HashSet<int> _ports = [];
+
+    public Task InitializeAsync() { Directory.CreateDirectory(_dir); return Task.CompletedTask; }
+
+    public async Task DisposeAsync()
+    {
+        foreach (var l in _locals) await l.DisposeAsync();
+        foreach (var r in _remotes) await r.DisposeAsync();
+        if (Environment.GetEnvironmentVariable("NWT_KEEP_LOGS") != "1")
+            try { Directory.Delete(_dir, true); } catch { }
+    }
+
+    private int Port()
+    {
+        lock (_ports)
+        {
+            while (true)
+            {
+                var p = Random.Shared.Next(20000, 45000);
+                if (!_ports.Add(p)) continue;
+                try
+                {
+                    var l = new TcpListener(IPAddress.Loopback, p);
+                    l.Start(); l.Stop();
+                    using var u = new UdpClient(new IPEndPoint(IPAddress.Loopback, p));
+                    return p;
+                }
+                catch { }
+            }
+        }
+    }
+
+    private RemoteOptions RemoteOpt(string name) => new()
+    {
+        BindAddress = "127.0.0.1",
+        PublicHost = "127.0.0.1",
+        ControlPort = Port(),
+        P2PPort = Port(),
+        DataDirectory = Path.Combine(_dir, name)
+    };
+
+    private async Task<RemoteHost> StartRemote(RemoteOptions o)
+    {
+        var h = await RemoteHost.StartAsync(o, true);
+        _remotes.Add(h);
+        return h;
+    }
+
+    private async Task<LocalHost> StartLocal(string name, bool disableP2P = false)
+    {
+        var h = await LocalHost.StartAsync(new LocalOptions
+        {
+            BindAddress = "127.0.0.1",
+            ClusterBindAddress = "127.0.0.1",
+            AdminPort = Port(),
+            ClusterPort = Port(),
+            AdminPassword = "test-password",
+            NodeName = name,
+            DisableDirectLan = true,
+            DisableP2P = disableP2P,
+            DataDirectory = Path.Combine(_dir, name)
+        }, quiet: true);
+        _locals.Add(h);
+        return h;
+    }
+
+    private static async Task Until(Func<bool> condition, int seconds = 25, string message = "等待超时")
+    {
+        var end = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < end)
+        {
+            try { if (condition()) return; } catch { }
+            await Task.Delay(150);
+        }
+        throw new TimeoutException(message);
+    }
+
+    private static async Task<RemoteDevice> Add(LocalHost l, RemoteHost r)
+    {
+        var t = r.Runtime.CreateTicket();
+        return await l.Runtime.AddRemoteAsync(t.Ticket, null);
+    }
+
+    private sealed class Echo : IDisposable
+    {
+        public TcpListener Tcp = new(IPAddress.Loopback, 0);
+        public UdpClient Udp = new(new IPEndPoint(IPAddress.Loopback, 0));
+        public int TcpPort => ((TcpListener)Tcp).LocalEndpoint is IPEndPoint e ? e.Port : 0;
+        public int UdpPort => ((IPEndPoint)Udp.Client.LocalEndPoint!).Port;
+        public string Name;
+        private CancellationTokenSource cts = new();
+
+        public Echo(string name = "backend")
+        {
+            Name = name;
+            Tcp.Start();
+            _ = Task.Run(async () =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var c = await Tcp.AcceptTcpClientAsync(cts.Token);
+                        _ = Task.Run(async () =>
+                        {
+                            using (c)
+                            {
+                                try
+                                {
+                                    var s = c.GetStream();
+                                    var buf = new byte[65536];
+                                    var n = await s.ReadAsync(buf, cts.Token);
+                                    if (n == 0) return;
+                                    var text = Encoding.UTF8.GetString(buf, 0, n);
+                                    if (text.StartsWith("GET ") || text.StartsWith("POST "))
+                                    {
+                                        var body = Encoding.UTF8.GetBytes(Name + "\n" + text);
+                                        var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                                        await s.WriteAsync(head);
+                                        await s.WriteAsync(body);
+                                        return;
+                                    }
+                                    await s.WriteAsync(buf.AsMemory(0, n));
+                                    while ((n = await s.ReadAsync(buf, cts.Token)) > 0)
+                                        await s.WriteAsync(buf.AsMemory(0, n));
+                                }
+                                catch { }
+                            }
+                        });
+                    }
+                    catch { break; }
+                }
+            });
+            _ = Task.Run(async () =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var r = await Udp.ReceiveAsync(cts.Token);
+                        await Udp.SendAsync(r.Buffer, r.RemoteEndPoint);
+                    }
+                    catch { break; }
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            cts.Cancel();
+            Tcp.Stop();
+            Udp.Dispose();
+        }
+    }
+
+    private static async Task<string> Http(int port, string host, string path = "/", Dictionary<string, string>? headers = null)
+    {
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(8) };
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}{path}");
+        req.Headers.Host = host;
+        if (headers != null)
+            foreach (var h in headers) req.Headers.TryAddWithoutValidation(h.Key, h.Value);
+        using var res = await client.SendAsync(req);
+        return (int)res.StatusCode + " " + await res.Content.ReadAsStringAsync();
+    }
+
+    private static async Task<string> TcpEcho(int port, string text)
+    {
+        using var c = new TcpClient();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await c.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+        var data = Encoding.UTF8.GetBytes(text);
+        var s = c.GetStream();
+        await s.WriteAsync(data, cts.Token);
+        var buf = new byte[data.Length];
+        await s.ReadExactlyAsync(buf, cts.Token);
+        return Encoding.UTF8.GetString(buf);
+    }
+
+    private static async Task<string> UdpEcho(int port, string text)
+    {
+        using var u = new UdpClient();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await u.SendAsync(Encoding.UTF8.GetBytes(text), new IPEndPoint(IPAddress.Loopback, port), cts.Token);
+        var r = await u.ReceiveAsync(cts.Token);
+        return Encoding.UTF8.GetString(r.Buffer);
+    }
+
+    private static async Task Save(LocalHost l, string remote, Mapping m)
+    {
+        l.Runtime.Change("test", e => e.Put("mapping", m.Id, new LocalMapping { RemoteId = remote, Mapping = m }));
+        await l.Runtime.PublishAllAsync(false);
+    }
+
+    private static Mapping Map(string type, int backend, int publicPort = 0, string domain = "") => new()
+    {
+        Name = type + "-" + Guid.NewGuid().ToString("N")[..5],
+        Type = type,
+        PublicPort = publicPort,
+        Domains = domain.Length > 0 ? [domain] : [],
+        Backends = [new Backend { Host = "127.0.0.1", Port = backend }]
+    };
+
+    [Fact]
+    public void TicketEncryptionAndPolicies()
+    {
+        var t = new Ticket { DeviceId = "abc", PairingToken = "secret" };
+        var encrypted = t.Encrypt();
+        Assert.Equal("abc", Ticket.Decrypt(encrypted).DeviceId);
+        Assert.Throws<ArgumentException>(() => Ticket.Decrypt(encrypted[..^4]));
+        Assert.Throws<ArgumentException>(() => Ticket.Decrypt("abc"));
+
+        var p = new Policy { AllowIps = ["192.168.1.0/24"], DenyIps = ["192.168.1.9"] };
+        Assert.Null(p.Check("192.168.1.2"));
+        Assert.NotNull(p.Check("192.168.1.9"));
+        Assert.NotNull(p.Check("10.0.0.1"));
+        p.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        Assert.NotNull(p.Check("192.168.1.2"));
+
+        var a = Map("http", 1, 8080, "*.example.com");
+        var b = Map("http", 2, 8080, "app.example.com");
+        var c = Map("http", 3, 8081, "app.example.com");
+        Assert.Equal(b.Id, Validate.FindWeb([a, b, c], "http", 8080, "app.example.com", "/")!.Id);
+        Assert.Equal(a.Id, Validate.FindWeb([a, b, c], "http", 8080, "x.example.com", "/")!.Id);
+        Assert.Equal(c.Id, Validate.FindWeb([a, b, c], "http", 8081, "app.example.com", "/")!.Id);
+        Assert.Null(Validate.FindWeb([a, b, c], "http", 8081, "x.example.com", "/"));
+
+        var tcpOnWeb = Map("tcp", 4, 8080);
+        Assert.Throws<ArgumentException>(() => Validate.Config(new RemoteConfig { Mappings = [a, b, c, tcpOnWeb] }));
+        Validate.Config(new RemoteConfig { Mappings = [a, b, c, Map("https", 5, 8080, "pass.example.com")] });
+
+        using var identity = new Identity(Identity.FromSecret("0123456789abcdef0123456789"));
+        using var identity2 = new Identity(Identity.FromSecret("0123456789abcdef0123456789"));
+        Assert.Equal(identity.PublicKey, identity2.PublicKey);
+    }
+
+    [Fact]
+    public async Task ForwardingBindingAndRemoteSecurity()
+    {
+        var ro = RemoteOpt("r");
+        var r = await StartRemote(ro);
+        var l = await StartLocal("l1");
+        var other = await StartLocal("l2");
+        using var echo = new Echo();
+
+        var d = await Add(l, r);
+        await Assert.ThrowsAnyAsync<Exception>(() => Add(other, r));
+        await Until(() => l.Runtime.Connected(d.DeviceId).Count == 1);
+
+        var httpPort = Port();
+        var http = Map("http", echo.TcpPort, httpPort, "app.test");
+        var tcpPort = Port();
+        var udpPort = Port();
+        var tcp = Map("tcp", echo.TcpPort, tcpPort);
+        var udp = Map("udp", echo.UdpPort, udpPort);
+        await Save(l, d.DeviceId, http);
+        await Save(l, d.DeviceId, tcp);
+        await Save(l, d.DeviceId, udp);
+
+        await Until(() => r.Runtime.Consensus.State.Config.Mappings.Count == 3);
+        var response = await Http(httpPort, "app.test", "/hello");
+        Assert.StartsWith("200", response);
+        Assert.Contains("X-Forwarded-For: 127.0.0.1", response);
+        Assert.StartsWith("404", await Http(httpPort, "unknown.test"));
+
+        Assert.Equal("hello tcp", await TcpEcho(tcpPort, "hello tcp"));
+        Assert.Equal("hello udp", await UdpEcho(udpPort, "hello udp"));
+
+        var big = new string('x', 200000);
+        Assert.Equal(big, await TcpEcho(tcpPort, big));
+
+        http.Policy.BasicUser = "user";
+        http.Policy.BasicPassword = "pass";
+        await Save(l, d.DeviceId, http);
+        Assert.StartsWith("401", await Http(httpPort, "app.test"));
+        Assert.StartsWith("200", await Http(httpPort, "app.test", "/", new()
+        {
+            ["Authorization"] = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("user:pass"))
+        }));
+
+        tcp.Policy.DenyIps = ["127.0.0.1"];
+        await Save(l, d.DeviceId, tcp);
+        await Assert.ThrowsAnyAsync<Exception>(() => TcpEcho(tcpPort, "blocked"));
+
+        using var admin = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{ro.ControlPort}") };
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync("/api/system")).StatusCode);
+
+        var settings = l.Runtime.Get<RemoteSettings>("settings", d.DeviceId)!;
+        settings.ShowSystemInfo = true;
+        settings.SystemInfoPasswordHash = C.HashPassword("system-password");
+        l.Runtime.Change("settings", e => e.Put("settings", d.DeviceId, settings));
+        await l.Runtime.PublishAllAsync(false);
+
+        admin.DefaultRequestHeaders.Add("Cookie", "nwt_remote=1");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await admin.GetAsync("/api/system")).StatusCode);
+        admin.DefaultRequestHeaders.Remove("Cookie");
+        using var login = new HttpRequestMessage(HttpMethod.Post, "/api/login") { Content = JsonContent.Create(new { password = "system-password" }) };
+        login.Headers.Add("X-Tunnel-Request", "1");
+        using var loginResponse = await admin.SendAsync(login);
+        Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
+        var info = await admin.GetStringAsync("/api/system");
+        Assert.Contains(d.DeviceId, info);
+
+        // Remote restart: local reconnects automatically.
+        await r.DisposeAsync();
+        _remotes.Remove(r);
+        r = await StartRemote(ro);
+        await Until(() => l.Runtime.Connected(d.DeviceId).Count == 1, 30, "本地未自动重连");
+        Assert.Equal("again", await UdpEcho(udpPort, "again"));
+
+        await l.Runtime.ReleaseRemoteAsync(d.DeviceId, false);
+        Assert.Equal("", r.Runtime.Consensus.State.OwnerClusterId);
+        var claimed = await Add(other, r);
+        Assert.Equal(d.DeviceId, claimed.DeviceId);
+    }
+
+    [Fact]
+    public async Task RemoteOptionsHotReload()
+    {
+        var ro = RemoteOpt("r");
+        var r = await StartRemote(ro);
+        var l = await StartLocal("l");
+        var d = await Add(l, r);
+        await Until(() => l.Runtime.Connected(d.DeviceId).Count == 1);
+
+        RemoteOptions With(int controlPort) => new()
+        {
+            BindAddress = ro.BindAddress,
+            PublicHost = ro.PublicHost,
+            ControlPort = controlPort,
+            DataDirectory = ro.DataDirectory
+        };
+
+        using var echo = new Echo();
+        var mapped = Port();
+        await Save(l, d.DeviceId, Map("tcp", echo.TcpPort, mapped));
+        await Until(() => r.Runtime.Consensus.State.Config.Mappings.Count == 1);
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => r.ReloadAsync(With(mapped)));
+
+        var oldPort = ro.ControlPort;
+        var newPort = Port();
+        await r.ReloadAsync(With(newPort));
+        Assert.Equal(newPort, r.Runtime.Options.ControlPort);
+        await Until(() => l.Runtime.Get<RemoteDevice>("remote", d.DeviceId)!.Endpoints[0].Url.EndsWith(":" + newPort), 10, "本地未保存新地址");
+        await Assert.ThrowsAnyAsync<SocketException>(async () =>
+        {
+            using var c = new TcpClient();
+            await c.ConnectAsync(IPAddress.Loopback, oldPort);
+        });
+        await Until(() => l.Runtime.Connected(d.DeviceId).Count == 1, 30, "本地未连接新的控制端口");
+        Assert.EndsWith($":{newPort}", r.Runtime.SelfEndpoint().Url);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalClusterRelayAndP2P(bool relayOnly)
+    {
+        var r = await StartRemote(RemoteOpt("r"));
+        var a = await StartLocal("a", relayOnly);
+        var b = await StartLocal("b", relayOnly);
+        using var echo = new Echo("shared");
+
+        var d = await Add(a, r);
+        var invitation = a.Runtime.CreateInvitation();
+        b.Runtime.JoinCluster(invitation.Invitation, invitation.Code);
+        await Until(() => b.Runtime.Connected(d.DeviceId).Count == 1, 30, "加入集群的节点未连接");
+
+        var service = new PrivateService { Name = "private", NodeId = a.Runtime.NodeId, Protocol = "tcp", Host = "127.0.0.1", Port = echo.TcpPort };
+        var udpService = new PrivateService { Name = "private udp", NodeId = a.Runtime.NodeId, Protocol = "udp", Host = "127.0.0.1", Port = echo.UdpPort };
+        var vport = Port();
+        var uport = Port();
+        var visitor = new Visitor { Name = "v", NodeId = b.Runtime.NodeId, ServiceId = service.Id, ListenPort = vport, Mode = relayOnly ? "relay" : "auto" };
+        var uvisitor = new Visitor { Name = "u", NodeId = b.Runtime.NodeId, ServiceId = udpService.Id, ListenPort = uport, Mode = relayOnly ? "relay" : "auto" };
+        a.Runtime.Change("private", e =>
+        {
+            e.Put("service", service.Id, service);
+            e.Put("service", udpService.Id, udpService);
+            e.Put("visitor", vport.ToString(), visitor);
+            e.Put("visitor", uport.ToString(), uvisitor);
+        });
+        // Visitor identifiers are stored inside the objects; normalize keys below is unnecessary when saved through the API.
+        a.Runtime.Change("normalize", e =>
+        {
+            e.Delete("visitor", vport.ToString());
+            e.Delete("visitor", uport.ToString());
+            e.Put("visitor", visitor.Id, visitor);
+            e.Put("visitor", uvisitor.Id, uvisitor);
+        });
+
+        await Until(() => b.Runtime.Get<Visitor>("visitor", visitor.Id) != null, 30, "配置未同步");
+        var peer = await b.Runtime.GetPeerAsync(a.Runtime.NodeId);
+        if (relayOnly)
+        {
+            await Task.Delay(1000);
+            Assert.Equal("relay", peer.Link.Mode);
+        }
+        else
+        {
+            await Until(() => peer.Link.Mode == "p2p", 15, "未建立 P2P");
+        }
+
+        string? result = null;
+        for (var i = 0; i < 30; i++)
+        {
+            try { result = await TcpEcho(vport, "private data"); break; }
+            catch { await Task.Delay(300); }
+        }
+        Assert.Equal("private data", result);
+        Assert.Equal("udp private", await UdpEcho(uport, "udp private"));
+
+        var big = new string('z', 300000);
+        Assert.Equal(big, await TcpEcho(vport, big));
+
+        if (!relayOnly)
+        {
+            // Existing connection survives switching back to relay.
+            using var c = new TcpClient();
+            await c.ConnectAsync(IPAddress.Loopback, vport);
+            using var cts = new CancellationTokenSource(10000);
+            var s = c.GetStream();
+            await s.WriteAsync("one"u8.ToArray(), cts.Token);
+            var buf = new byte[3];
+            await s.ReadExactlyAsync(buf, cts.Token);
+            Assert.Equal("one", Encoding.UTF8.GetString(buf));
+            await b.Runtime.SetPeerModeAsync(a.Runtime.NodeId, true);
+            await s.WriteAsync("two"u8.ToArray(), cts.Token);
+            await s.ReadExactlyAsync(buf, cts.Token);
+            Assert.Equal("two", Encoding.UTF8.GetString(buf));
+        }
+
+        // Public forwarding fails over when one local node stops.
+        var publicPort = Port();
+        await Save(a, d.DeviceId, Map("tcp", echo.TcpPort, publicPort));
+        await Until(() => r.Runtime.Consensus.State.Config.Mappings.Count == 1);
+        await Until(() => b.Runtime.List<LocalMapping>("mapping").Count == 1);
+        await a.DisposeAsync();
+        _locals.Remove(a);
+        await Until(() => r.Runtime.Locals.Count == 1);
+        Assert.Equal("failover", await TcpEcho(publicPort, "failover"));
+    }
+
+    [Fact]
+    public async Task RemoteClusterConsensusAndFailover()
+    {
+        var opts = new[] { RemoteOpt("r1"), RemoteOpt("r2"), RemoteOpt("r3") };
+        for (var i = 0; i < 3; i++)
+        {
+            opts[i].NodeId = "r" + (i + 1);
+            opts[i].BindAddress = "127.0.0." + (i + 1);
+            opts[i].PublicHost = opts[i].BindAddress;
+            opts[i].ClusterSecret = "remote-cluster-secret-123456";
+        }
+        for (var i = 0; i < 3; i++)
+            for (var j = 0; j < 3; j++)
+                if (i != j) opts[i].Peers.Add($"{opts[j].NodeId}=http://{opts[j].PublicHost}:{opts[j].ControlPort}");
+
+        var rs = new List<RemoteHost>();
+        foreach (var o in opts) rs.Add(await StartRemote(o));
+        await Until(() => rs.All(r => r.Runtime.Consensus.Available), 30, "远端集群未就绪");
+
+        var a = await StartLocal("a");
+        var b = await StartLocal("b");
+        using var echo = new Echo();
+
+        var results = await Task.WhenAll(
+            TryAdd(a, rs[0]),
+            TryAdd(b, rs[1]));
+        Assert.Equal(1, results.Count(x => x));
+        var owner = results[0] ? a : b;
+        var device = rs[0].Runtime.DeviceId;
+        await Until(() => owner.Runtime.Connected(device).Count == 3, 30, "本地未连接全部远端节点");
+
+        var port = Port();
+        await Save(owner, device, Map("tcp", echo.TcpPort, port));
+        await Until(() => rs.All(r => r.Runtime.Consensus.State.Config.Mappings.Count == 1));
+        foreach (var o in opts)
+        {
+            using var c = new TcpClient();
+            await c.ConnectAsync(o.PublicHost, port);
+            using var cts = new CancellationTokenSource(10000);
+            await c.GetStream().WriteAsync("cluster"u8.ToArray(), cts.Token);
+            var buf = new byte[7];
+            await c.GetStream().ReadExactlyAsync(buf, cts.Token);
+            Assert.Equal("cluster", Encoding.UTF8.GetString(buf));
+        }
+
+        var leader = rs.First(r => r.Runtime.Consensus.IsLeader);
+        await leader.DisposeAsync();
+        _remotes.Remove(leader);
+        rs.Remove(leader);
+        await Until(() => rs.All(r => r.Runtime.Consensus.Available), 30, "远端集群未完成故障转移");
+
+        var second = Port();
+        await Save(owner, device, Map("tcp", echo.TcpPort, second));
+        await Until(() => rs.All(r => r.Runtime.Consensus.State.Config.Mappings.Count == 2), 30, "故障转移后配置未同步");
+        using (var c = new TcpClient())
+        {
+            await c.ConnectAsync(rs[0].Runtime.Options.PublicHost, second);
+            using var cts = new CancellationTokenSource(10000);
+            await c.GetStream().WriteAsync("after"u8.ToArray(), cts.Token);
+            var buf = new byte[5];
+            await c.GetStream().ReadExactlyAsync(buf, cts.Token);
+            Assert.Equal("after", Encoding.UTF8.GetString(buf));
+        }
+
+        var loser = results[0] ? b : a;
+        await Assert.ThrowsAnyAsync<Exception>(() => Add(loser, rs[0]));
+    }
+
+    private static async Task<bool> TryAdd(LocalHost l, RemoteHost r)
+    {
+        try { await Add(l, r); return true; }
+        catch { return false; }
+    }
+}

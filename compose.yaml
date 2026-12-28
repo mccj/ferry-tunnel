@@ -1,0 +1,32 @@
+services:
+  remote:
+    build:
+      context: .
+      args:
+        APP: Tunnel.Remote
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      Remote__PublicHost: ${PUBLIC_HOST:-127.0.0.1}
+      Remote__DataDirectory: /data
+      Remote__ShowSystemInfo: "false"
+    volumes:
+      - remote-data:/data
+
+  local:
+    build:
+      context: .
+      args:
+        APP: Tunnel.Local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:19100:19100"
+    environment:
+      Local__BindAddress: 0.0.0.0
+      Local__DataDirectory: /data
+    volumes:
+      - local-data:/data
+
+volumes:
+  remote-data:
+  local-data:

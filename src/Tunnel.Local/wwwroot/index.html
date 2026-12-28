@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>内网通道管理台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#1f2937;font:14px/1.55 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+button,input,select,textarea{font:inherit}
+button{cursor:pointer;border:1px solid #d1d5db;background:#fff;color:#1f2937;border-radius:6px;padding:6px 12px}
+button:hover{border-color:#2563eb;color:#2563eb}
+button.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+button.primary:hover{background:#1d4ed8;color:#fff}
+button.danger{color:#dc2626}
+button.small{padding:3px 8px;font-size:12px;margin:1px}
+button:disabled{opacity:.5;cursor:default}
+input,select,textarea{width:100%;border:1px solid #cbd5e1;border-radius:6px;padding:7px 9px;background:#fff;color:inherit}
+input[type=checkbox]{width:auto;margin-right:6px}
+textarea{min-height:78px;resize:vertical}
+[hidden]{display:none!important}
+#login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+#login form{width:100%;max-width:370px;background:#fff;padding:32px;border-radius:12px;box-shadow:0 8px 30px #0f172a14}
+#app{display:flex;min-height:100vh}
+aside{width:210px;background:#14243d;color:#dbe4f0;padding:20px 12px;flex:none}
+aside h1{font-size:19px;color:#fff;margin:0 10px 24px}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:#cbd5e1;padding:10px 12px;margin-bottom:3px}
+nav button.active{background:#29436a;color:#fff}
+main{flex:1;min-width:0;padding:24px 28px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px}
+h2{font-size:21px;margin:0}h3{font-size:16px;margin:0 0 14px}
+.card{background:#fff;border:1px solid #e5e9f0;border-radius:10px;padding:18px;margin-bottom:18px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}
+.stat{background:#fff;border:1px solid #e5e9f0;border-radius:10px;padding:16px}
+.stat b{display:block;font-size:26px}.muted{color:#64748b;font-size:12px}
+.table{overflow:auto}table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:10px 9px;border-bottom:1px solid #edf0f4;vertical-align:top}
+th{color:#64748b;font-weight:500;white-space:nowrap;background:#fafbfc}
+.badge{display:inline-block;padding:1px 8px;border-radius:20px;background:#e5e7eb;color:#475569;font-size:12px;white-space:nowrap}
+.ok{background:#dcfce7;color:#15803d}.bad{background:#fee2e2;color:#b91c1c}.info{background:#dbeafe;color:#1d4ed8}.warn{background:#fef3c7;color:#a16207}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.toolbar .grow{flex:1;min-width:150px}
+.modal{position:fixed;inset:0;background:#0f172a80;display:flex;align-items:flex-start;justify-content:center;padding:30px 12px;z-index:20;overflow:auto}
+.dialog{background:#fff;border-radius:12px;width:100%;max-width:760px;padding:22px}
+.dialog.narrow{max-width:480px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+.field{margin-bottom:4px}.field>label{display:block;margin-bottom:4px;font-weight:500}
+.full{grid-column:1/-1}.check{display:flex;align-items:center;padding-top:22px}
+.section{grid-column:1/-1;border-top:1px solid #edf0f4;padding-top:14px;margin-top:6px;font-weight:600}
+.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+.error{color:#dc2626;white-space:pre-wrap}
+.notice{background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:10px 12px;margin-bottom:12px}
+#toast{position:fixed;right:20px;bottom:20px;background:#14243d;color:#fff;padding:11px 16px;border-radius:8px;z-index:50;max-width:420px}
+.backend{display:grid;grid-template-columns:1fr 110px 80px auto;gap:6px;margin-bottom:6px}
+.single .backend{grid-template-columns:1fr 110px auto}.single [data-b=weight]{display:none}
+.section.fold{cursor:pointer;user-select:none}.section.fold:hover{color:#2563eb}
+.days{display:flex;gap:10px;flex-wrap:wrap}.days label{white-space:nowrap}
+code{overflow-wrap:anywhere}
+@media(max-width:760px){
+#app{display:block}aside{width:100%;padding:10px}aside h1{margin:0 0 8px}
+nav{display:flex;overflow:auto}nav button{width:auto;white-space:nowrap;padding:7px 10px}
+main{padding:14px}.stats{grid-template-columns:1fr 1fr}.grid{grid-template-columns:1fr}.check{padding-top:0}
+}
+</style>
+</head>
+<body>
+<div id="login" hidden>
+<form id="loginForm"><h2>内网通道管理台</h2><p class="muted">请输入本地管理密码</p>
+<div class="field"><input id="loginPassword" type="password" autocomplete="current-password" placeholder="管理密码" required></div>
+<p id="loginError" class="error"></p><button class="primary" style="width:100%">登录</button></form>
+</div>
+
+<div id="app" hidden>
+<aside><h1>内网通道</h1><nav id="nav"></nav></aside>
+<main>
+<div class="top"><h2 id="title"></h2><div><span id="who" class="muted"></span> <button id="logout" class="small">退出</button></div></div>
+<div id="view"></div>
+</main>
+</div>
+<div id="modal"></div>
+<div id="toast" hidden></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let state=null, role='admin', page='overview', remoteStatus={}, remoteLogs=[], logs=[], history=[], selectedRemote='';
+let modalOpen=false, toastTimer, filterText='', logLevel='';
+
+const pages={overview:'概览',remotes:'远端设备',mappings:'转发映射',private:'跨网络私有访问',cluster:'本地集群',certificates:'证书',logs:'日志',maintenance:'备份与设置'};
+const typeNames={http:'HTTP 网站',https:'HTTPS 透传',tcp:'TCP',udp:'UDP'};
+const pathNames={lan:'局域网直连',relay:'远端中转',p2p:'P2P 直连',offline:'离线'};
+
+function toast(msg){const t=$('#toast');t.textContent=msg;t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,3500)}
+async function api(path,body){
+ const opt={method:body===undefined?'GET':'POST',headers:{'X-Tunnel-Request':'1'},credentials:'same-origin'};
+ if(body!==undefined){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}
+ const r=await fetch(path,opt);
+ let data=null;const text=await r.text();try{data=text?JSON.parse(text):null}catch{data={error:text}}
+ if(r.status===401&&path!=='/api/login'){showLogin();throw new Error('请先登录')}
+ if(!r.ok)throw new Error(data?.error||('请求失败 '+r.status));
+ return data;
+}
+let debugLoginRequest=0,loginPasswordEdited=false;
+$('#loginPassword').addEventListener('input',()=>{loginPasswordEdited=true});
+function showLogin(){
+ const wasHidden=$('#login').hidden;
+ closeModal();$('#app').hidden=true;$('#login').hidden=false;
+ if(wasHidden)loadDebugLogin();
+}
+async function loadDebugLogin(){
+ const request=++debugLoginRequest;
+ loginPasswordEdited=false;
+ try{
+  const r=await fetch('/api/debug-login',{headers:{'X-Tunnel-Request':'1'},credentials:'same-origin',cache:'no-store'});
+  if(!r.ok)return;
+  const d=await r.json();
+  if(request!==debugLoginRequest||$('#login').hidden)return;
+  if(d.enabled){
+   const input=$('#loginPassword');
+   input.type='text';
+   input.autocomplete='off';
+   if(!loginPasswordEdited)input.value=d.password||'';
+  }
+ }catch{}
+}
+$('#loginForm').onsubmit=async e=>{
+ e.preventDefault();$('#loginError').textContent='';
+ try{await api('/api/login',{password:$('#loginPassword').value});$('#loginPassword').value='';await refresh(true)}
+ catch(err){$('#loginError').textContent=err.message}
+};
+$('#logout').onclick=async()=>{try{await api('/api/logout',{})}catch{}showLogin()};
+
+const lines=v=>String(v??'').split(/[\n,，]/).map(x=>x.trim()).filter(Boolean);
+const join=v=>(v||[]).join('\n');
+const bytes=n=>{n=Number(n||0);const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]};
+const time=v=>v?new Date(v).toLocaleString():'';
+const badge=(text,cls='')=>`<span class="badge ${cls}">${esc(text)}</span>`;
+const canEdit=()=>role==='admin';
+const btn=(label,action,cls='small')=>`<button type="button" class="${cls}" data-action="${esc(action)}">${esc(label)}</button>`;
+const edit=(label,action,cls='small')=>canEdit()?btn(label,action,cls):'';
+function table(headers,rows,empty='暂无数据'){
+ if(!rows.length)return `<p class="muted">${esc(empty)}</p>`;
+ return `<div class="table"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')}</tbody></table></div>`;
+}
+const remoteName=id=>state.remotes.find(r=>r.deviceId===id)?.name||id;
+const nodeName=id=>id===state.node.nodeId?state.node.nodeName:(state.nodes.find(n=>n.nodeId===id)?.name||id);
+
+async function refresh(force=false){
+ try{
+   const s=await api('/api/state');
+   state=s.data;role=s.role;
+   $('#login').hidden=true;$('#app').hidden=false;
+   if(page==='overview'||page==='remotes'){
+     const entries=await Promise.all(state.remotes.filter(r=>r.online).map(async r=>{
+       try{return [r.deviceId,await api(`/api/remotes/${encodeURIComponent(r.deviceId)}/status`)]}catch{return [r.deviceId,null]}
+     }));
+     remoteStatus=Object.fromEntries(entries);
+   }
+   if(page==='logs')logs=await api('/api/logs');
+   if(page==='maintenance')history=await api('/api/history');
+   const active=document.activeElement;
+   const editing=active&&$('#view').contains(active)&&['INPUT','SELECT','TEXTAREA'].includes(active.tagName);
+   if(force||(!modalOpen&&!editing))render();
+ }catch(e){if(!$('#login').hidden)return;toast(e.message)}
+}
+
+function render(){
+ if(!$('#nav').children.length)
+   $('#nav').innerHTML=Object.entries(pages).map(([k,v])=>`<button class="${k===page?'active':''}" data-page="${k}">${v}</button>`).join('');
+ for(const b of $('#nav').children)b.classList.toggle('active',b.dataset.page===page);
+ $('#title').textContent=pages[page];
+ $('#who').textContent=`${state.node.nodeName} · ${role==='admin'?'管理员':'只读'}`;
+ const views={overview,remotes,mappings,private:privateView,cluster,certificates,logs:logView,maintenance};
+ const html=views[page]();
+ if($('#view').dataset.page!==page||$('#view')._html!==html){
+   $('#view').innerHTML=html;
+   $('#view')._html=html;
+   $('#view').dataset.page=page;
+ }
+}
+
+function allRemoteNodes(){
+ const out=[];
+ for(const r of state.remotes){
+   const s=remoteStatus[r.deviceId];
+   if(s)for(const n of s.nodes||[])out.push({remote:r,n});
+ }
+ return out;
+}
+
+function overview(){
+ const nodes=allRemoteNodes();
+ let active=0,traffic=0;
+ for(const {n} of nodes)for(const m of n.mappings||[]){active+=m.active||0;traffic+=(m.bytesIn||0)+(m.bytesOut||0)}
+ const errors=[];
+ for(const r of state.remotes){
+   if(r.publishError)errors.push(`${r.name}：${r.publishError}`);
+   if(!r.online)errors.push(`${r.name}：远端离线 ${r.links.map(l=>l.error).filter(Boolean).join('；')}`);
+ }
+ for(const {n,remote} of nodes){
+   if(n.offline)errors.push(`${remote.name} / ${n.nodeId}：远端集群节点离线`);
+   for(const [k,v] of Object.entries(n.listenerErrors||{}))errors.push(`${remote.name} / ${k}：${v}`);
+ }
+ for(const c of state.certificates){
+   const days=(new Date(c.expires)-Date.now())/86400000;
+   if(days<14)errors.push(`证书 ${c.name} ${days<0?'已过期':'将在 14 天内过期'}：${time(c.expires)}`);
+ }
+ let html=`<div class="stats">
+ <div class="stat"><span class="muted">在线远端设备</span><b>${state.remotes.filter(r=>r.online).length} / ${state.remotes.length}</b></div>
+ <div class="stat"><span class="muted">转发映射</span><b>${state.mappings.length}</b></div>
+ <div class="stat"><span class="muted">活动连接</span><b>${active}</b></div>
+ <div class="stat"><span class="muted">累计流量</span><b>${bytes(traffic)}</b></div></div>`;
+ if(errors.length)html+=`<div class="notice">${errors.map(esc).join('<br>')}</div>`;
+ if(!state.remotes.length)html+=`<div class="card"><h3>开始使用</h3><p>启动公网远端程序，将控制台或远端首页中的加密请求信息添加到这里。</p>${edit('添加远端设备','addRemote','primary')}</div>`;
+
+ const conns=[];
+ for(const {n,remote} of nodes)for(const c of n.connections||[])conns.push([esc(remote.name),esc(c.mappingName),esc(c.protocol),esc(c.clientIp),esc(nodeName(c.localNode)),bytes(c.bytesIn)+' / '+bytes(c.bytesOut),time(c.started),edit('断开',`closeConn:${remote.deviceId}:${n.nodeId}:${c.id}`)]);
+ html+=`<div class="card"><h3>活动连接</h3>${table(['远端','映射','协议','来源 IP','本地节点','上行 / 下行','开始时间','操作'],conns,'当前没有活动连接')}</div>`;
+ html+=`<div class="card"><h3>映射流量</h3>${table(['远端','远端节点','映射','连接总数','拒绝次数','上行','下行','最近错误'],
+ nodes.flatMap(({n,remote})=>(n.mappings||[]).map(m=>[esc(remote.name),esc(n.nodeId),esc(m.name),m.connections,m.rejected,bytes(m.bytesIn),bytes(m.bytesOut),esc(m.lastError)])))}</div>`;
+ return html;
+}
+
+function remotes(){
+ let html=`<div class="toolbar">${edit('添加远端设备','addRemote','primary')}</div>`;
+ if(!state.remotes.length)return html+'<div class="card muted">尚未添加远端设备。</div>';
+ for(const r of state.remotes){
+   const s=remoteStatus[r.deviceId];
+   html+=`<div class="card"><div class="top" style="margin-bottom:12px"><div><h3 style="margin:0">${esc(r.name)} ${r.online?badge('在线','ok'):badge('离线','bad')}</h3><div class="muted">设备编号 ${esc(r.deviceId)}</div></div>
+   <div>${edit('远端设置','remoteSettings:'+r.deviceId)}${edit('升级','upgradeRemote:'+r.deviceId)}${edit('编辑','editRemote:'+r.deviceId)}${edit('解除绑定','removeRemote:'+r.deviceId,'small danger')}</div></div>`;
+   if(r.publishError)html+=`<div class="notice">${esc(r.publishError)}</div>`;
+   html+=table(['远端节点','地址','状态','延迟','错误'],r.links.map(l=>[esc(l.nodeId),esc(l.url),l.online?badge('已连接','ok'):badge('未连接','bad'),l.online?esc(l.latencyMs+' ms'):'-',esc(l.error)]));
+   if(s){
+     html+=`<h3 style="margin-top:16px">系统信息</h3>`+table(['节点','服务器','系统','版本','集群角色','资源'],(s.nodes||[]).map(n=>n.offline?
+       [esc(n.nodeId),'-',badge('离线','bad'),'-','-','-']:
+       [esc(n.nodeId),esc(n.machineName),esc(n.os),esc(n.version),esc(n.clustered?(n.leader===n.nodeId?'主节点':'跟随节点'):'单节点'),esc(`${n.processors} CPU / ${bytes(n.memory)}`)]));
+   }
+   html+='</div>';
+ }
+ return html;
+}
+
+function mappingEntry(m){
+ if(m.type==='http'||m.type==='https')return m.domains.map(d=>esc(d+':'+m.publicPort+(m.type==='http'&&m.pathPrefix!=='/'?m.pathPrefix:''))).join('<br>');
+ return esc(m.publicPort);
+}
+function mappings(){
+ const list=state.mappings.filter(x=>{
+   const m=x.mapping;
+   if(selectedRemote&&x.remoteId!==selectedRemote)return false;
+   return !filterText||JSON.stringify(m).toLowerCase().includes(filterText.toLowerCase());
+ });
+ let html=`<div class="toolbar">${edit('添加映射','addMapping','primary')}
+ <select id="remoteFilter" style="width:auto"><option value="">全部远端</option>${state.remotes.map(r=>`<option value="${esc(r.deviceId)}" ${r.deviceId===selectedRemote?'selected':''}>${esc(r.name)}</option>`).join('')}</select>
+ <input id="mappingFilter" class="grow" placeholder="搜索名称、域名或端口" value="${esc(filterText)}"></div>`;
+ html+=`<div class="card">${table(['名称','远端','类型','公网入口','内网目标','健康状态','状态','操作'],list.map(({remoteId,mapping:m})=>{
+   const h=state.health[m.id];
+   let health=badge('未知');
+   if(!m.enabled)health='-';
+   else if(!m.healthCheck)health=badge('未检查');
+   else if(h)health=h.every(Boolean)?badge('正常','ok'):h.some(Boolean)?badge('部分异常','warn'):badge('异常','bad');
+   const sensitive=m.backends.some(b=>[22,23,445,1433,3306,3389,5432,6379,27017].includes(Number(b.port)));
+   return [esc(m.name)+(sensitive?' '+badge('敏感端口','warn'):'')+(m.note?`<div class="muted">${esc(m.note)}</div>`:''),
+     esc(remoteName(remoteId)),esc(typeNames[m.type]||m.type),mappingEntry(m),
+     m.backends.map(b=>esc(b.host+':'+b.port)).join('<br>')+(m.targetNode?`<div class="muted">指定节点：${esc(nodeName(m.targetNode))}</div>`:''),
+     health,m.enabled?badge('启用','ok'):badge('停用'),
+     edit('编辑','editMapping:'+m.id)+edit(m.enabled?'停用':'启用','toggleMapping:'+m.id)+edit('诊断','diagnose:'+m.id)+edit('删除','deleteMapping:'+m.id,'small danger')];
+ }))}</div>`;
+ return html;
+}
+
+function privateView(){
+ let html=`<div class="notice">私有访问仅供同一本地集群内的节点使用。连接先通过远端中转，建立 P2P 后自动切换为加密直连；直连中断时回退到中转。</div>`;
+ html+=`<div class="card"><div class="toolbar"><h3 style="margin:0;flex:1">共享的私有服务</h3>${edit('添加私有服务','addService','primary')}</div>`+
+ table(['名称','所在节点','协议','目标','允许访问的节点','状态','操作'],state.services.map(s=>[
+ esc(s.name),esc(nodeName(s.nodeId)),esc(s.protocol.toUpperCase()),esc(s.host+':'+s.port),
+ esc(s.allowedNodes.length?s.allowedNodes.map(nodeName).join(', '):'集群内全部节点'),s.enabled?badge('启用','ok'):badge('停用'),
+ edit('编辑','editService:'+s.id)+edit('删除','deleteService:'+s.id,'small danger')]))+`</div>`;
+ html+=`<div class="card"><div class="toolbar"><h3 style="margin:0;flex:1">本地访问入口</h3>${edit('添加访问入口','addVisitor','primary')}</div>`+
+ table(['名称','监听节点','监听地址','目标服务','模式','状态','操作'],state.visitors.map(v=>{
+ const s=state.services.find(x=>x.id===v.serviceId);
+ const err=state.visitorErrors[v.id];
+ return [esc(v.name),esc(nodeName(v.nodeId)),esc(v.listenAddress+':'+v.listenPort),esc(s?.name||'不存在'),v.mode==='relay'?'仅中转':'中转后自动 P2P',
+ err?`<span class="error">${esc(err)}</span>`:v.enabled?badge('启用','ok'):badge('停用'),
+ edit('编辑','editVisitor:'+v.id)+edit('删除','deleteVisitor:'+v.id,'small danger')];
+ }))+`</div>`;
+ return html;
+}
+
+function cluster(){
+ const n=state.node;
+ let html=`<div class="card"><h3>${esc(n.clusterName)}</h3><p>当前节点：${esc(n.nodeName)} <span class="muted">${esc(n.nodeId)}</span></p>
+ <p class="muted">集群编号 ${esc(n.clusterId)} · P2P UDP 端口 ${esc(n.p2pPort)}</p>
+ <div class="toolbar">${edit('生成加入邀请','invite','primary')}${edit('加入其他集群','join')}</div></div>`;
+ html+=`<div class="card"><h3>其他本地节点</h3>${table(['节点','通信路径','直连地址','中转流量','直连流量','最近同步','操作'],state.peers.map(p=>[
+ esc(p.name)+`<div class="muted">${esc(p.nodeId)}</div>`,
+ badge(pathNames[p.path]||p.path,p.path==='offline'?'bad':p.path==='relay'?'info':'ok')+(p.error?`<div class="muted">${esc(p.error)}</div>`:''),
+ esc(p.directEndpoint||'-'),bytes(p.relayBytes),bytes(p.directBytes),esc(time(p.lastSync)),
+ edit('建立连接','peerConnect:'+p.nodeId)+edit('仅中转','peerRelay:'+p.nodeId)+edit('自动 P2P','peerAuto:'+p.nodeId)+edit('移除并禁止','peerRemove:'+p.nodeId,'small danger')
+ ]),'尚未加入其他本地节点。')}</div>`;
+ return html;
+}
+
+function certificates(){
+ return `<div class="card"><div class="toolbar">${edit('添加证书','addCertificate','primary')}</div>
+ <p class="muted">用于在远端终止 HTTPS。若希望证书保留在内网，请创建 HTTPS 透传映射。</p>
+ ${table(['名称','主题','到期时间','操作'],state.certificates.map(c=>[
+ esc(c.name),esc(c.subject),esc(time(c.expires)),edit('删除','deleteCertificate:'+c.id,'small danger')]))}</div>`;
+}
+
+function logView(){
+ const list=logs.filter(l=>(!logLevel||l.level===logLevel)&&(!filterText||(l.category+l.message).toLowerCase().includes(filterText.toLowerCase())));
+ return `<div class="card"><div class="toolbar">
+ <select id="logLevel" style="width:auto">${[['', '全部级别'],['info','信息'],['warn','警告'],['audit','审计']].map(([k,v])=>`<option value="${k}" ${k===logLevel?'selected':''}>${v}</option>`).join('')}</select>
+ <input id="logFilter" class="grow" placeholder="搜索日志" value="${esc(filterText)}">
+ ${btn('导出日志','exportLogs','')}</div>
+ ${table(['时间','级别','类别','内容'],list.map(l=>[esc(time(l.time)),badge({info:'信息',warn:'警告',audit:'审计'}[l.level]||l.level,l.level==='warn'?'warn':l.level==='audit'?'info':''),esc(l.category),esc(l.message)]))}</div>`;
+}
+
+function maintenance(){
+ const n=state.node;
+ let html=`<div class="card"><div class="toolbar"><h3 style="margin:0;flex:1">当前本地节点</h3>${edit('修改节点设置','localSettings','primary')}</div>
+ ${table(['节点名称','优先级','停止接收新连接','P2P','告警 Webhook','允许访问的内网目标'],[[esc(n.nodeName),n.priority,n.drain?'是':'否',n.enableP2P?'启用':'停用',esc(n.webhookUrl||'-'),esc(n.allowedTargets.length?n.allowedTargets.join(', '):'不限制')]])}</div>`;
+ html+=`<div class="card"><h3>加密备份</h3><p class="muted">备份包含远端绑定凭据和证书私钥，请妥善保管备份密码。</p><div class="toolbar">${edit('导出备份','exportBackup','primary')}${edit('导入备份','importBackup','')}</div></div>`;
+ html+=`<div class="card"><h3>密码</h3><div class="toolbar">${edit('修改管理员密码','password:admin','')}${edit('设置只读密码','password:viewer','')}</div></div>`;
+ html+=`<div class="card"><h3>配置历史</h3><p class="muted">每条记录保存的是执行该操作之前的配置。</p>${table(['时间','操作','操作回滚'],history.map(h=>[esc(time(h.time)),esc(h.description),edit('回滚到此操作之前','rollback:'+h.id)]))}</div>`;
+ return html;
+}
+
+/* Forms */
+function field(f,values){
+ const v=values[f.k]??f.def??'';
+ const cls=f.full?' full':'';
+ if(f.type==='section')return `<div class="section">${esc(f.label)}</div>`;
+ if(f.type==='check')return `<div class="field ${cls}" data-field="${f.k}"><label class="check"><input type="checkbox" name="${f.k}" ${v?'checked':''}>${esc(f.label)}</label></div>`;
+ let input;
+ if(f.type==='select')input=`<select name="${f.k}">${f.options.map(([a,b])=>`<option value="${esc(a)}" ${String(a)===String(v)?'selected':''}>${esc(b)}</option>`).join('')}</select>`;
+ else if(f.type==='textarea')input=`<textarea name="${f.k}" placeholder="${esc(f.placeholder||'')}">${esc(Array.isArray(v)?join(v):v)}</textarea>`;
+ else if(f.type==='days')input=`<div class="days">${['日','一','二','三','四','五','六'].map((d,i)=>`<label><input type="checkbox" name="${f.k}" value="${i}" ${(v||[]).includes(i)?'checked':''}>周${d}</label>`).join('')}</div>`;
+ else input=`<input type="${f.type||'text'}" name="${f.k}" value="${esc(v)}" ${f.required?'required':''} ${f.placeholder?`placeholder="${esc(f.placeholder)}"`:''} ${f.type==='number'?'step="1"':''}>`;
+ return `<div class="field ${cls}" data-field="${f.k}"><label>${esc(f.label)}</label>${input}${f.help?`<div class="muted">${esc(f.help)}</div>`:''}</div>`;
+}
+
+function form(title,fields,values,submit,extra=''){
+ modalOpen=true;
+ $('#modal').innerHTML=`<div class="modal"><form class="dialog" id="dialog"><h3>${esc(title)}</h3><div class="grid">${fields.map(f=>field(f,values)).join('')}${extra}</div><div id="formError" class="error"></div><div class="actions"><button type="button" id="cancel">取消</button><button class="primary" type="submit">保存</button></div></form></div>`;
+ $('#cancel').onclick=closeModal;
+ const el=$('#dialog');
+ el.onsubmit=async e=>{
+   e.preventDefault();
+   const out={};
+   for(const f of fields){
+     if(f.type==='section')continue;
+     if(f.type==='days'){out[f.k]=[...el.querySelectorAll(`input[name="${f.k}"]:checked`)].map(x=>Number(x.value));continue}
+     const input=el.elements[f.k];
+     if(f.type==='check')out[f.k]=input.checked;
+     else if(f.type==='number')out[f.k]=input.value===''?0:Number(input.value);
+     else if(f.type==='list'||f.list)out[f.k]=lines(input.value);
+     else out[f.k]=input.value;
+   }
+   const save=el.querySelector('button[type=submit]');save.disabled=true;
+   try{
+     const result=await submit(out,el);
+     closeModal();
+     if(result&&result.message)toast(result.message);
+     else toast('已保存');
+     await refresh(true);
+   }catch(err){$('#formError').textContent=err.message;save.disabled=false}
+ };
+ return el;
+}
+function closeModal(){modalOpen=false;upgradeRemoteId='';clearTimeout(upgradeTimer);$('#modal').innerHTML=''}
+function show(title,html){
+ modalOpen=true;
+ $('#modal').innerHTML=`<div class="modal"><div class="dialog"><h3>${esc(title)}</h3>${html}<div class="actions"><button type="button" id="cancel">关闭</button></div></div></div>`;
+ $('#cancel').onclick=closeModal;
+}
+const L=(k,label,extra={})=>({k,label,type:'textarea',list:true,full:true,help:'每行一项',...extra});
+const S=label=>({type:'section',label});
+const nodeOptions=()=>state.nodes.map(n=>[n.nodeId,n.name+(n.nodeId===state.node.nodeId?'（当前）':'')]);
+
+function mappingForm(existing){
+ if(!state.remotes.length){toast('请先添加远端设备');return}
+ const blank=()=>({
+   id:'',name:'',enabled:true,type:'http',domains:[],pathPrefix:'/',stripPrefix:false,publicPort:'',
+   backends:[{host:'127.0.0.1',port:8080,weight:1}],balance:'roundrobin',targetNode:'',hostOverride:'',
+   forceHttps:false,certificateId:'',proxyProtocol:false,healthCheck:true,healthPath:'',udpTimeoutSeconds:60,requestHeaders:{},
+   policy:{allowIps:[],denyIps:[],maxConnections:0,maxPerIp:0,bandwidthKbps:0,connectionsPerMinute:0,idleTimeoutSeconds:300,expiresAt:null,scheduleEnabled:false,startTime:'08:00',endTime:'20:00',days:[0,1,2,3,4,5,6],utcOffsetMinutes:480,basicUser:'',basicPassword:'',allowedMethods:[],deniedPaths:[]},note:''
+ });
+ const m=existing?structuredClone(existing.mapping):blank();
+ const d0=blank(),defaults={...d0,...d0.policy,expires:'',headers:''};
+ const p=m.policy;
+ let expires='';
+ if(p.expiresAt){const d=new Date(p.expiresAt);expires=new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)}
+ const values={...m,...p,remoteId:existing?.remoteId||selectedRemote||state.remotes[0].deviceId,expires,
+   headers:Object.entries(m.requestHeaders||{}).map(([k,v])=>k+': '+v).join('\n')};
+ const fields=[
+ {k:'type',label:'类型',type:'select',options:Object.entries(typeNames)},
+ {k:'name',label:'名称',required:true},
+ {k:'remoteId',label:'远端设备',type:'select',options:state.remotes.map(r=>[r.deviceId,r.name])},
+ {k:'enabled',label:'启用映射',type:'check'},
+ L('domains','域名',{help:'每行一个域名，支持 *.example.com'}),
+ {k:'pathPrefix',label:'HTTP 路径前缀'},
+ {k:'stripPrefix',label:'转发时移除路径前缀',type:'check'},
+ {k:'publicPort',label:'公网端口',type:'number',required:true},
+ {k:'balance',label:'负载均衡',type:'select',options:[['roundrobin','加权轮询'],['failover','按顺序故障转移'],['iphash','按来源 IP']]},
+ {k:'targetNode',label:'指定本地节点',type:'select',options:[['','自动选择健康节点'],...nodeOptions()]},
+ {k:'note',label:'备注',full:true},
+ S('网站与协议'),
+ {k:'hostOverride',label:'转发到内网时使用的 Host',placeholder:'留空保留原始 Host'},
+ {k:'certificateId',label:'远端 HTTPS 证书',type:'select',options:[['','不启用'],...state.certificates.map(c=>[c.id,c.name])]},
+ {k:'forceHttps',label:'强制跳转 HTTPS',type:'check'},
+ {k:'proxyProtocol',label:'发送 PROXY protocol v1（TCP）',type:'check'},
+ L('headers','附加请求头',{list:false,help:'每行一个，格式为 Header: value'}),
+ {k:'healthCheck',label:'启用健康检查',type:'check'},
+ {k:'healthPath',label:'HTTP 健康检查路径',placeholder:'留空使用 TCP 检查'},
+ {k:'udpTimeoutSeconds',label:'UDP 会话超时（秒）',type:'number'},
+ S('访问策略'),
+ L('allowIps','允许的来源 IP / 网段',{help:'留空允许全部，例如 192.168.1.0/24'}),
+ L('denyIps','拒绝的来源 IP / 网段'),
+ {k:'maxConnections',label:'最大并发连接（0 为不限制）',type:'number'},
+ {k:'maxPerIp',label:'单个 IP 最大并发连接',type:'number'},
+ {k:'bandwidthKbps',label:'带宽限制 KB/s（0 为不限制）',type:'number'},
+ {k:'connectionsPerMinute',label:'单个 IP 每分钟连接数',type:'number'},
+ {k:'idleTimeoutSeconds',label:'空闲超时（秒，0 为不限制）',type:'number'},
+ {k:'expires',label:'到期时间',type:'datetime-local'},
+ {k:'scheduleEnabled',label:'启用时间段限制',type:'check'},
+ {k:'utcOffsetMinutes',label:'时区偏移（分钟）',type:'number'},
+ {k:'startTime',label:'开始时间',type:'time'},
+ {k:'endTime',label:'结束时间',type:'time'},
+ {k:'days',label:'允许访问的星期',type:'days',full:true},
+ {k:'basicUser',label:'网站访问用户名'},
+ {k:'basicPassword',label:'网站访问密码',type:'password'},
+ L('allowedMethods','允许的 HTTP 方法',{help:'例如 GET、POST；留空允许全部'}),
+ L('deniedPaths','禁止访问的路径前缀')
+ ];
+ // Put backends before the advanced sections.
+ const insertAt=fields.findIndex(f=>f.type==='section');
+ const before=fields.slice(0,insertAt),after=fields.slice(insertAt);
+ // Render backends as a custom section by using a placeholder field.
+ const placeholder={k:'_backends',type:'section',label:'内网目标'};
+ const el=form(existing?'编辑映射':'添加映射',[...before,placeholder,...after],values,async(v,el)=>{
+   const backends=[...el.querySelectorAll('.backend')].map(row=>({host:row.querySelector('[data-b=host]').value.trim(),port:Number(row.querySelector('[data-b=port]').value),weight:Number(row.querySelector('[data-b=weight]').value)}));
+   const headers={};
+   for(const line of String(v.headers||'').split('\n').map(x=>x.trim()).filter(Boolean)){
+     const i=line.indexOf(':');if(i<=0)throw new Error('附加请求头格式应为 Header: value');
+     headers[line.slice(0,i).trim()]=line.slice(i+1).trim();
+   }
+   const mapping={...m};
+   for(const k of ['name','type','enabled','domains','pathPrefix','stripPrefix','publicPort','balance','targetNode','hostOverride','certificateId','forceHttps','proxyProtocol','healthCheck','healthPath','udpTimeoutSeconds','note'])mapping[k]=v[k];
+   mapping.backends=backends;mapping.requestHeaders=headers;
+   mapping.policy={...p};
+   for(const k of Object.keys(p))if(k in v)mapping.policy[k]=v[k];
+   mapping.policy.expiresAt=v.expires?new Date(v.expires).toISOString():null;
+   if(mapping.type!=='http'){mapping.certificateId='';mapping.forceHttps=false}
+   return await api('/api/mappings/save',{remoteId:v.remoteId,mapping});
+ });
+ const anchor=[...el.querySelectorAll('.section')].find(x=>x.textContent==='内网目标');
+ const box=document.createElement('div');box.className='full backends';
+ const row=b=>`<div class="backend"><input data-b="host" aria-label="内网地址" value="${esc(b.host)}" required><input data-b="port" type="number" aria-label="端口" value="${esc(b.port)}" required><input data-b="weight" type="number" aria-label="权重" value="${esc(b.weight)}" required><button type="button" class="small" data-remove>删除</button></div>`;
+ box.innerHTML=m.backends.map(row).join('')+`<button type="button" class="small" id="addBackend">添加目标</button><div class="muted" data-backend-help></div>`;
+ anchor.after(box);
+ box.querySelector('#addBackend').onclick=()=>{box.querySelector('#addBackend').insertAdjacentHTML('beforebegin',row({host:'127.0.0.1',port:8080,weight:1}));update()};
+ box.addEventListener('click',e=>{if(e.target.matches('[data-remove]')){e.target.closest('.backend').remove();update()}});
+
+ const groups={};
+ {let g='';for(const f of fields){if(f.type==='section'){g=f.label;groups[g]=[];continue}if(g)groups[g].push(f.k)}}
+ const norm=v=>v==null?'':JSON.stringify(v);
+ const changed=k=>norm(values[k])!==norm(defaults[k]);
+ const relevant=k=>{
+   const type=el.elements.type.value,web=type==='http'||type==='https',http=type==='http';
+   const on=n=>el.elements[n].checked;
+   switch(k){
+     case 'remoteId':return state.remotes.length>1;
+     case 'targetNode':return state.nodes.length>1;
+     case 'balance':return box.querySelectorAll('.backend').length>1;
+     case 'domains':return web;
+     case 'pathPrefix':case 'stripPrefix':case 'hostOverride':case 'certificateId':case 'headers':
+     case 'basicUser':case 'basicPassword':case 'allowedMethods':case 'deniedPaths':return http;
+     case 'forceHttps':return http&&!!el.elements.certificateId.value;
+     case 'healthPath':return http&&on('healthCheck');
+     case 'udpTimeoutSeconds':return type==='udp';
+     case 'proxyProtocol':return type==='tcp'||type==='https';
+     case 'utcOffsetMinutes':case 'startTime':case 'endTime':case 'days':return on('scheduleEnabled');
+     default:return true;
+   }
+ };
+ const open=new Set(Object.keys(groups).filter(g=>groups[g].some(k=>changed(k)&&relevant(k))));
+ const heads=Object.fromEntries([...el.querySelectorAll('.section')].filter(x=>x.textContent in groups).map(x=>[x.textContent,x]));
+ for(const [g,h] of Object.entries(heads)){h.classList.add('fold');h.onclick=()=>{open.has(g)?open.delete(g):open.add(g);update()}}
+
+ const update=()=>{
+   const groupOf=k=>Object.keys(groups).find(g=>groups[g].includes(k));
+   for(const f of el.querySelectorAll('[data-field]')){
+     const k=f.dataset.field,g=groupOf(k);
+     f.hidden=!relevant(k)||(g&&!open.has(g));
+   }
+   for(const [g,h] of Object.entries(heads)){
+     const n=groups[g].filter(k=>changed(k)&&relevant(k)).length;
+     h.textContent=`${open.has(g)?'▾':'▸'} ${g}${n?`（已配置 ${n} 项）`:''}`;
+   }
+   const type=el.elements.type.value,web=type==='http'||type==='https';
+   const portLabel=el.querySelector('[data-field="publicPort"] > label');
+   if(portLabel)portLabel.textContent=web?'公网端口（TCP，网站映射可共用，按域名区分）':`公网端口（${type.toUpperCase()}，独占）`;
+   const multi=box.querySelectorAll('.backend').length>1;
+   box.classList.toggle('single',!multi);
+   box.querySelector('[data-backend-help]').textContent=multi?'依次为内网地址、端口和权重。':'依次为内网地址和端口；添加多个目标后可设置权重和负载均衡。';
+ };
+ el.addEventListener('change',update);update();
+}
+
+function remoteSettingsForm(r){
+ const s=r.settings;
+ const fields=[
+ {k:'name',label:'远端程序名称'},
+ {k:'maintenance',label:'维护模式（暂停转发）',type:'check'},
+ {k:'maintenanceMessage',label:'维护提示',full:true},
+ S('远端系统信息'),
+ {k:'showSystemInfo',label:'开启远端系统信息页',type:'check'},
+ {k:'systemInfoPassword',label:'系统信息授权密码',type:'password',placeholder:r.hasSystemInfoPassword?'留空保持原密码':'至少 8 个字符'},
+ L('systemInfoAllowIps','允许访问系统信息页的 IP / 网段'),
+ S('远端端口'),
+ {k:'minPort',label:'允许的最小转发端口',type:'number',help:'业务端口在“转发映射”中按映射设置'},
+ {k:'maxPort',label:'允许的最大转发端口',type:'number'},
+ S('转发功能'),
+ {k:'enableRelay',label:'启用本地节点间中转',type:'check'},
+ {k:'enableP2P',label:'启用 P2P 辅助',type:'check'},
+ {k:'maxConnections',label:'最大连接数',type:'number'},
+ {k:'bandwidthKbps',label:'全局带宽限制 KB/s',type:'number'},
+ {k:'heartbeatSeconds',label:'心跳超时参考间隔（秒）',type:'number'},
+ L('globalAllowIps','全局允许 IP / 网段'),
+ L('globalDenyIps','全局拒绝 IP / 网段'),
+ L('trustedProxies','可信前置代理 IP / 网段',{help:'仅信任这些代理发送的 X-Forwarded-For'}),
+ {k:'webhookUrl',label:'告警 Webhook',full:true}
+ ];
+ form('远端程序设置 · '+r.name,fields,s,async v=>{
+   const settings={...s};for(const k of Object.keys(s))if(k in v)settings[k]=v[k];
+   return await api(`/api/remotes/${encodeURIComponent(r.deviceId)}/settings`,{settings,systemInfoPassword:v.systemInfoPassword});
+ });
+}
+
+let upgradeRemoteId='',upgradeTimer=null;
+const upgradeStates={waiting:['等待',''],uploading:['上传中','info'],restarting:['升级中','info'],done:['成功','ok'],failed:['失败','bad'],skipped:['已跳过','warn']};
+function upgradeDialog(r){
+ modalOpen=true;upgradeRemoteId=r.deviceId;
+ $('#modal').innerHTML=`<div class="modal"><div class="dialog"><h3>远端升级 · ${esc(r.name)}</h3>
+ <div class="notice">上传 Tunnel.Remote 发布目录的 zip 压缩包（<code>dotnet publish src/Tunnel.Remote -c Release</code> 的输出）。远端保留 appsettings.json 和数据目录，新版本启动失败时自动回滚到原版本。</div>
+ <div class="toolbar"><input type="file" id="upgradeFile" accept=".zip" class="grow"><button type="button" id="upgradeUpload">上传升级包</button></div>
+ <div id="upgradeBody" class="muted">加载中…</div><div id="upgradeError" class="error"></div>
+ <div class="actions"><button type="button" id="cancel">关闭</button></div></div></div>`;
+ $('#cancel').onclick=closeModal;
+ $('#upgradeUpload').onclick=async()=>{
+   const f=$('#upgradeFile').files[0];
+   if(!f){$('#upgradeError').textContent='请选择升级包';return}
+   const b=$('#upgradeUpload');b.disabled=true;b.textContent='上传中…';$('#upgradeError').textContent='';
+   try{
+     const res=await fetch('/api/remotes/upgrade/package?name='+encodeURIComponent(f.name),{method:'POST',credentials:'same-origin',headers:{'X-Tunnel-Request':'1','Content-Type':'application/zip'},body:f});
+     const text=await res.text();let d=null;try{d=text?JSON.parse(text):null}catch{d={error:text}}
+     if(!res.ok)throw new Error(d?.error||('上传失败 '+res.status));
+     toast('升级包已上传');$('#upgradeFile').value='';
+   }catch(err){$('#upgradeError').textContent=err.message}
+   finally{b.disabled=false;b.textContent='上传升级包'}
+   await loadUpgrade();
+ };
+ return loadUpgrade();
+}
+async function loadUpgrade(){
+ clearTimeout(upgradeTimer);
+ const id=upgradeRemoteId,body=$('#upgradeBody');
+ if(!id||!body)return;
+ let d;
+ try{d=await api(`/api/remotes/${encodeURIComponent(id)}/upgrade`)}
+ catch(err){body.textContent=err.message;return}
+ if(!$('#upgradeBody')||upgradeRemoteId!==id)return;
+ const job=d.job,running=!!job?.running,p=d.package;
+ const jobNode=n=>job?.nodes.find(x=>x.nodeId===n);
+ let html=p?`<p>升级包：<b>${esc(p.fileName)}</b>，${bytes(p.size)}，SHA-256 <code>${esc(p.sha256.slice(0,16))}…</code>，上传于 ${time(p.uploadedAt)}</p>`:'<p class="muted">尚未上传升级包。</p>';
+ html+=table(['远端节点','当前版本','重启方式','上次升级','本次升级','操作'],d.nodes.map(n=>{
+   const s=n.status||{},last=s.last,j=jobNode(n.nodeId);
+   const lastText=last?`${last.success?badge('成功','ok'):badge('失败','bad')} ${esc(last.from)} → ${esc(last.to)}<div class="muted">${esc(last.message)} · ${time(last.time)}</div>`:'-';
+   let jobText='-';
+   if(j){const [label,cls]=upgradeStates[j.state]||[j.state,''];jobText=badge(j.state==='uploading'?`${label} ${j.progress}%`:label,cls)+(j.message?`<div class="muted">${esc(j.message)}</div>`:'')}
+   return [esc(n.nodeId),n.online?esc(s.version||'-'):badge('离线','bad'),esc(s.mode==='service'?'服务管理器':s.mode==='self'?'自行重启':'-'),lastText,jobText,
+     p&&n.online&&!running?edit('升级此节点',`upgradeStart:${id}:${n.nodeId}`):''];
+ }),'远端没有在线节点');
+ if(p&&!running&&d.nodes.length>1)html+=`<div class="toolbar" style="margin-top:12px">${edit('滚动升级全部节点',`upgradeStart:${id}:`,'primary')}<span class="muted">逐台升级，先升级跟随节点，主节点最后；任一节点失败即停止。</span></div>`;
+ if(running)html+='<p class="muted">升级进行中，可以关闭此窗口，升级会在后台继续。</p>';
+ body.className='';body.innerHTML=html;
+ $('#upgradeUpload').disabled=running;
+ if(running)upgradeTimer=setTimeout(loadUpgrade,1500);
+}
+
+async function act(action){
+ const i=action.indexOf(':');
+ const a=i<0?action:action.slice(0,i);
+ const id=i<0?'':action.slice(i+1);
+ const remote=state.remotes.find(r=>r.deviceId===id);
+ const done=async(result)=>{toast(result?.message||'操作完成');await refresh(true)};
+
+ switch(a){
+ case 'addRemote':
+   return form('添加远端设备',[
+    {k:'name',label:'名称',full:true,placeholder:'留空使用远端名称'},
+    {k:'ticket',label:'加密请求信息',type:'textarea',full:true,required:true}
+   ],{},v=>api('/api/remotes/add',v));
+ case 'editRemote':
+   return form('编辑远端设备',[
+    {k:'name',label:'名称',full:true},
+    {k:'endpoints',label:'远端节点地址',type:'textarea',full:true,help:'每行格式：节点编号=http://地址:端口,UDP主机,UDP端口'}
+   ],{name:remote.name,endpoints:remote.endpoints.map(e=>`${e.nodeId}=${e.url},${e.udpHost},${e.udpPort}`).join('\n')},v=>{
+     const endpoints=v.endpoints.split('\n').map(x=>x.trim()).filter(Boolean).map(line=>{
+       const m=line.match(/^([^=]+)=([^,]+)(?:,([^,]*))?(?:,(\d+))?$/);
+       if(!m)throw new Error('地址格式无效：'+line);
+       const url=m[2].trim();
+       return {nodeId:m[1].trim(),url,udpHost:(m[3]||new URL(url).hostname).trim(),udpPort:Number(m[4]||19002)};
+     });
+     return api('/api/remotes/update',{id,name:v.name,endpoints});
+   });
+ case 'remoteSettings':return remoteSettingsForm(remote);
+ case 'upgradeRemote':return upgradeDialog(remote);
+ case 'upgradeStart':{
+   const [rid,node]=id.split(':');
+   const target=node?`节点 ${node}`:'全部节点（逐台滚动升级）';
+   if(!confirm(`升级 ${target}？升级期间该节点会短暂中断，失败时自动回滚。`))return;
+   await api(`/api/remotes/${encodeURIComponent(rid)}/upgrade`,{nodeId:node||''});
+   toast('已开始升级');
+   return loadUpgrade();
+ }
+ case 'removeRemote':{
+   if(!confirm(`解除与远端设备 ${remote.name} 的绑定？该远端上的映射也会删除。`))return;
+   try{return done(await api('/api/remotes/remove',{id,forceLocal:false}))}
+   catch(e){
+     if(confirm(e.message+'\n是否仅从本地删除？之后可在远端使用 --reset-binding 重置绑定。'))
+       return done(await api('/api/remotes/remove',{id,forceLocal:true}));
+     throw e;
+   }
+ }
+ case 'addMapping':return mappingForm(null);
+ case 'editMapping':return mappingForm(state.mappings.find(x=>x.mapping.id===id));
+ case 'toggleMapping':return done(await api('/api/mappings/toggle',{id}));
+ case 'deleteMapping':if(confirm('删除此映射？'))return done(await api('/api/mappings/delete',{id}));return;
+ case 'diagnose':{
+   const d=await api('/api/mappings/diagnose',{id});
+   return show('连接诊断',`<p>远端：${d.remoteOnline?badge('在线','ok'):badge('离线','bad')}</p>`+table(['内网目标','结果','耗时'],d.targets.map(t=>[esc(t.target),t.ok?badge('正常','ok'):badge('失败','bad'),t.milliseconds+' ms'])));
+ }
+ case 'closeConn':{
+   const [rid,rn,cid]=id.split(':');
+   return done(await api(`/api/remotes/${encodeURIComponent(rid)}/connections/close`,{remoteNode:rn,connectionId:cid}));
+ }
+ case 'addService':case 'editService':{
+   const s=a==='editService'?state.services.find(x=>x.id===id):{id:'',name:'',enabled:true,nodeId:state.node.nodeId,protocol:'tcp',host:'127.0.0.1',port:8080,allowedNodes:[]};
+   return form('私有服务',[
+    {k:'name',label:'名称',required:true},
+    {k:'nodeId',label:'所在本地节点',type:'select',options:nodeOptions()},
+    {k:'protocol',label:'协议',type:'select',options:[['tcp','TCP'],['udp','UDP']]},
+    {k:'enabled',label:'启用',type:'check'},
+    {k:'host',label:'目标地址'},
+    {k:'port',label:'目标端口',type:'number'},
+    L('allowedNodes','允许访问的本地节点编号',{help:'留空允许集群内全部节点'})
+   ],s,v=>api('/api/services/save',{...s,...v}));
+ }
+ case 'deleteService':if(confirm('删除此私有服务及相关访问入口？'))return done(await api('/api/services/delete',{id}));return;
+ case 'addVisitor':case 'editVisitor':{
+   if(!state.services.length){toast('请先添加私有服务');return}
+   const v=a==='editVisitor'?state.visitors.find(x=>x.id===id):{id:'',name:'',enabled:true,nodeId:state.node.nodeId,serviceId:state.services[0].id,listenAddress:'127.0.0.1',listenPort:18080,mode:'auto',allowIps:[]};
+   return form('私有访问入口',[
+    {k:'name',label:'名称',required:true},
+    {k:'nodeId',label:'监听节点',type:'select',options:nodeOptions()},
+    {k:'serviceId',label:'目标私有服务',type:'select',options:state.services.map(s=>[s.id,s.name])},
+    {k:'enabled',label:'启用',type:'check'},
+    {k:'listenAddress',label:'监听地址'},
+    {k:'listenPort',label:'监听端口',type:'number'},
+    {k:'mode',label:'连接模式',type:'select',options:[['auto','先中转，再自动 P2P'],['relay','仅远端中转']]},
+    L('allowIps','允许访问此入口的 IP / 网段')
+   ],v,x=>api('/api/visitors/save',{...v,...x}));
+ }
+ case 'deleteVisitor':if(confirm('删除此访问入口？'))return done(await api('/api/visitors/delete',{id}));return;
+ case 'invite':{
+   const d=await api('/api/cluster/invite',{});
+   return show('本地集群邀请',`<p>邀请码：<b>${esc(d.code)}</b></p><textarea readonly style="min-height:140px">${esc(d.invitation)}</textarea><p class="muted">邀请在 30 分钟内有效，包含集群密钥，请安全传递。</p>`);
+ }
+ case 'join':
+   return form('加入本地集群',[
+    {k:'invitation',label:'集群邀请',type:'textarea',full:true,required:true},
+    {k:'code',label:'邀请码',full:true,required:true}
+   ],{},v=>api('/api/cluster/join',v));
+ case 'peerConnect':return done(await api('/api/cluster/connect',{nodeId:id}));
+ case 'peerRelay':return done(await api('/api/cluster/connect',{nodeId:id,relayOnly:true}));
+ case 'peerAuto':return done(await api('/api/cluster/connect',{nodeId:id,relayOnly:false}));
+ case 'peerRemove':if(confirm('移除此本地节点并禁止它连接远端？'))return done(await api('/api/cluster/remove',{nodeId:id,blocked:true}));return;
+ case 'addCertificate':
+   return form('添加证书',[
+    {k:'name',label:'名称',full:true,required:true},
+    {k:'certificatePem',label:'证书链 PEM',type:'textarea',full:true,required:true},
+    {k:'privateKeyPem',label:'私钥 PEM',type:'textarea',full:true,required:true}
+   ],{},v=>api('/api/certificates/save',{id:'',...v}));
+ case 'deleteCertificate':if(confirm('删除此证书？'))return done(await api('/api/certificates/delete',{id}));return;
+ case 'exportLogs':{
+   const blob=new Blob([logs.map(l=>JSON.stringify(l)).join('\n')],{type:'application/x-ndjson'});
+   download(blob,'tunnel-logs.jsonl');return;
+ }
+ case 'localSettings':{
+   const n=state.node;
+   return form('本地节点设置',[
+    {k:'nodeName',label:'节点名称',required:true},
+    {k:'priority',label:'转发优先级',type:'number',help:'数值越大越优先，相同优先级之间负载均衡'},
+    {k:'drain',label:'停止接收新的公网转发连接',type:'check'},
+    {k:'enableP2P',label:'启用 P2P',type:'check'},
+    {k:'webhookUrl',label:'告警 Webhook',full:true},
+    L('allowedTargets','允许访问的内网目标',{help:'可填写 IP、网段、主机名或 主机:端口；留空不限制'})
+   ],n,v=>api('/api/local/settings',v));
+ }
+ case 'exportBackup':
+   return form('导出加密备份',[{k:'password',label:'备份密码（至少 8 个字符）',type:'password',full:true,required:true}],{},async v=>{
+    const d=await api('/api/backup/export',v);
+    download(new Blob([d.content],{type:'text/plain'}),'tunnel-backup-'+new Date().toISOString().slice(0,10)+'.nwb');
+   });
+ case 'importBackup':
+   return form('导入加密备份',[
+    {k:'content',label:'备份内容',type:'textarea',full:true,required:true},
+    {k:'password',label:'备份密码',type:'password',full:true,required:true}
+   ],{},v=>api('/api/backup/import',v),`<div class="full"><input type="file" id="backupFile"></div>`);
+ case 'password':
+   return form(id==='admin'?'修改管理员密码':'设置只读密码',[
+    {k:'current',label:'当前管理员密码',type:'password',full:true,required:true},
+    {k:'password',label:id==='admin'?'新密码（至少 8 个字符）':'只读密码（留空关闭只读账户）',type:'password',full:true}
+   ],{},async v=>{await api('/api/password',{...v,role:id});showLogin();return {message:'密码已修改，请重新登录'}});
+ case 'rollback':if(confirm('回滚配置？'))return done(await api('/api/history/rollback',{id}));return;
+ }
+}
+
+function download(blob,name){
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+
+document.addEventListener('click',async e=>{
+ const p=e.target.closest('#nav [data-page]');
+ if(p){page=p.dataset.page;filterText='';render();await refresh(true);return}
+ const b=e.target.closest('[data-action]');
+ if(b){
+   try{await act(b.dataset.action)}
+   catch(err){toast(err.message)}
+ }
+});
+document.addEventListener('change',e=>{
+ if(e.target.id==='remoteFilter'){selectedRemote=e.target.value;render()}
+ if(e.target.id==='logLevel'){logLevel=e.target.value;render()}
+ if(e.target.id==='backupFile'){
+   const f=e.target.files[0];if(f)f.text().then(t=>{document.querySelector('[name=content]').value=t});
+ }
+});
+document.addEventListener('input',e=>{
+ if(e.target.id==='mappingFilter'||e.target.id==='logFilter'){
+   filterText=e.target.value;
+   const id=e.target.id,pos=e.target.selectionStart;
+   render();const el=document.getElementById(id);el.focus();el.setSelectionRange(pos,pos);
+ }
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&modalOpen)closeModal()});
+
+refresh(true);
+setInterval(()=>refresh(false),4000);
+</script>
+</body>
+</html>
