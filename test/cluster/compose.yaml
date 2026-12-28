@@ -1,0 +1,109 @@
+# 本机 Docker 集群测试：3 台远端组成远端集群，3 个本地节点组成本地集群，whoami 作为内网服务。
+# 容器不挂载数据卷，docker compose down 后全部重置。使用 setup.ps1 一键启动并完成绑定。
+name: ferry-cluster
+
+# 只有 r1 构建镜像，其他服务复用：同时构建多个服务时 Compose 改用 bake，bake 不支持路径中的中文
+x-remote: &remote
+  image: ferry-tunnel:cluster-test
+  pull_policy: never
+  working_dir: /app/remote
+  command: ["dotnet", "Tunnel.Remote.dll"]
+  networks: [public]
+
+x-remote-env: &remote-env
+  Remote__DataDirectory: /data
+  Remote__ClusterSecret: ferry-cluster-test-secret-0123456789
+
+x-local: &local
+  image: ferry-tunnel:cluster-test
+  pull_policy: never
+  working_dir: /app/local
+  command: ["dotnet", "Tunnel.Local.dll"]
+  networks: [public, lan]
+  depends_on: [r1, r2, r3]
+
+x-local-env: &local-env
+  Local__BindAddress: 0.0.0.0
+  Local__DataDirectory: /data
+  Local__AdminPassword: ferry-test-1234
+  Local__ClusterId: ferrytestcluster01
+  Local__ClusterName: 测试本地集群
+  Local__ClusterSecret: ferry-local-cluster-secret-0123456789
+
+services:
+  r1:
+    <<: *remote
+    pull_policy: build
+    build:
+      context: ../..
+      dockerfile: test/cluster/Dockerfile
+    hostname: r1
+    environment:
+      <<: *remote-env
+      Remote__NodeId: r1
+      Remote__PublicHost: r1
+      Remote__Peers__0: r2=http://r2:19001
+      Remote__Peers__1: r3=http://r3:19001
+    ports: ["127.0.0.1:29001:19001", "127.0.0.1:28081:18080"]
+
+  r2:
+    <<: *remote
+    hostname: r2
+    environment:
+      <<: *remote-env
+      Remote__NodeId: r2
+      Remote__PublicHost: r2
+      Remote__Peers__0: r1=http://r1:19001
+      Remote__Peers__1: r3=http://r3:19001
+    ports: ["127.0.0.1:29002:19001", "127.0.0.1:28082:18080"]
+    depends_on: [r1]
+
+  r3:
+    <<: *remote
+    hostname: r3
+    environment:
+      <<: *remote-env
+      Remote__NodeId: r3
+      Remote__PublicHost: r3
+      Remote__Peers__0: r1=http://r1:19001
+      Remote__Peers__1: r2=http://r2:19001
+    ports: ["127.0.0.1:29003:19001", "127.0.0.1:28083:18080"]
+    depends_on: [r1]
+
+  l1:
+    <<: *local
+    hostname: l1
+    environment:
+      <<: *local-env
+      Local__NodeName: l1
+      Local__AdvertiseUrl: http://l1:19101
+      Local__Peers__0: http://l2:19101
+    ports: ["127.0.0.1:29101:19100"]
+
+  l2:
+    <<: *local
+    hostname: l2
+    environment:
+      <<: *local-env
+      Local__NodeName: l2
+      Local__AdvertiseUrl: http://l2:19101
+      Local__Peers__0: http://l1:19101
+    ports: ["127.0.0.1:29102:19100"]
+
+  # 不使用局域网同步，只能经远端中转或 P2P 与其他本地节点通信
+  l3:
+    <<: *local
+    hostname: l3
+    environment:
+      <<: *local-env
+      Local__NodeName: l3
+      Local__DisableDirectLan: "true"
+    ports: ["127.0.0.1:29103:19100"]
+
+  web:
+    image: traefik/whoami
+    networks: [lan]
+
+networks:
+  public:
+  lan:
