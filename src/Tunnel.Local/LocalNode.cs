@@ -83,8 +83,21 @@ public sealed partial class LocalRuntime : IAsyncDisposable
             InitialPassword = C.Code();
             _state.AdminPasswordHash = C.HashPassword(InitialPassword);
         }
+        foreach (var r in _state.Records.Values.Where(r => r.Kind == "mapping" && !r.Deleted).ToList())
+        {
+            var item = J.D<LocalMapping>(r.Json);
+            if (FillLegacyPort(item.Mapping)) PutLocked("mapping", r.Id, item);
+        }
         Udp = new UdpHub(options.P2PPort) { DisableDirect = options.DisableP2P };
         SaveLocked();
+    }
+
+    // Web mappings created before per-mapping ports used the remote-wide HTTP / HTTPS ports.
+    private static bool FillLegacyPort(Mapping m)
+    {
+        if (m.PublicPort != 0 || !Validate.IsWeb(m)) return false;
+        m.PublicPort = m.Type == "http" ? 19080 : 19443;
+        return true;
     }
 
     public string NodeId { get { lock (_gate) return _state.NodeId; } }
@@ -196,6 +209,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
     {
         var settings = Get<RemoteSettings>("settings", remoteId) ?? new RemoteSettings();
         var mappings = List<LocalMapping>("mapping").Where(m => m.RemoteId == remoteId).Select(m => m.Mapping).ToList();
+        foreach (var m in mappings) FillLegacyPort(m);
         var certIds = mappings.Select(m => m.CertificateId).Where(x => !string.IsNullOrEmpty(x)).ToHashSet();
         var certs = List<CertificateInfo>("certificate").Where(c => certIds.Contains(c.Id)).ToList();
         return new RemoteConfig { Settings = settings, Mappings = mappings, Certificates = certs, Revision = _state.Clock };
