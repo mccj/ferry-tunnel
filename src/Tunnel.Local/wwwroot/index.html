@@ -360,15 +360,16 @@ function remotes(){
  for(const r of state.remotes){
    const s=remoteStatus[r.deviceId];
    html+=`<div class="card"><div class="top" style="margin-bottom:12px"><div><h3 style="margin:0">${esc(r.name)} ${r.online?badge('在线','ok'):badge('离线','bad')}</h3><div class="muted">设备编号 ${esc(r.deviceId)}</div></div>
-   <div>${edit('远端设置','remoteSettings:'+r.deviceId)}${edit('升级','upgradeRemote:'+r.deviceId)}${edit('编辑','editRemote:'+r.deviceId)}${edit('解除绑定','removeRemote:'+r.deviceId,'small danger')}</div></div>`;
+   <div>${edit('远端设置','remoteSettings:'+r.deviceId)}${edit('升级','upgradeRemote:'+r.deviceId)}${edit('修改名称','editRemote:'+r.deviceId)}${edit('解除绑定','removeRemote:'+r.deviceId,'small danger')}</div></div>`;
    if(r.publishError)html+=`<div class="notice">${esc(r.publishError)}</div>`;
    const ids=[...new Set([...r.links.map(l=>l.nodeId),...(s?.nodes||[]).map(n=>n.nodeId)])].sort();
-   html+=table(['远端节点','地址','连接','延迟','服务器','系统','版本','集群角色','资源'],ids.map(id=>{
-     const l=r.links.find(x=>x.nodeId===id),n=s?.nodes?.find(x=>x.nodeId===id);
+   html+=table(['远端节点','地址','连接','延迟','服务器','系统','版本','集群角色','资源','操作'],ids.map(id=>{
+     const l=r.links.find(x=>x.nodeId===id),n=s?.nodes?.find(x=>x.nodeId===id),ep=r.endpoints.find(e=>e.nodeId===id);
+     const ops=edit(ep?'编辑':'固定地址',`editNode:${r.deviceId}:${id}`)+(ep&&r.endpoints.length>1?edit('移除',`removeNode:${r.deviceId}:${id}`,'small danger'):'');
      const conn=l?(l.online?badge('已连接','ok'):badge('未连接','bad')+(l.error?`<div class="muted">${esc(l.error)}</div>`:'')):'-';
      const info=!n?['-','-','-','-','-']:n.offline?[badge('离线','bad'),'-','-','-','-']:
        [esc(n.machineName),esc(n.os),esc(n.version),esc(n.clustered?(n.leader===n.nodeId?'主节点':'跟随节点'):'单节点'),esc(`${n.processors} CPU / ${bytes(n.memory)}`)];
-     return [esc(id),esc(l?.url||'-'),conn,l?.online?esc(l.latencyMs+' ms'):'-',...info];
+     return [esc(id),esc(l?.url||ep?.url||'-'),conn,l?.online?esc(l.latencyMs+' ms'):'-',...info,ops];
    }));
    html+='</div>';
  }
@@ -760,18 +761,28 @@ async function act(action){
     {k:'ticket',label:'加密请求信息',type:'textarea',full:true,required:true}
    ],{},v=>api('/api/remotes/add',v));
  case 'editRemote':
-   return form('编辑远端设备',[
-    {k:'name',label:'名称',full:true},
-    {k:'endpoints',label:'远端节点地址',type:'textarea',full:true,help:'每行格式：节点编号=http://地址:端口,UDP主机,UDP端口'}
-   ],{name:remote.name,endpoints:remote.endpoints.map(e=>`${e.nodeId}=${e.url},${e.udpHost},${e.udpPort}`).join('\n')},v=>{
-     const endpoints=v.endpoints.split('\n').map(x=>x.trim()).filter(Boolean).map(line=>{
-       const m=line.match(/^([^=]+)=([^,]+)(?:,([^,]*))?(?:,(\d+))?$/);
-       if(!m)throw new Error('地址格式无效：'+line);
-       const url=m[2].trim();
-       return {nodeId:m[1].trim(),url,udpHost:(m[3]||new URL(url).hostname).trim(),udpPort:Number(m[4]||19002)};
-     });
-     return api('/api/remotes/update',{id,name:v.name,endpoints});
+   return form('修改远端设备名称',[{k:'name',label:'名称',full:true,required:true}],{name:remote.name},v=>api('/api/remotes/update',{id,name:v.name}));
+ case 'editNode':{
+   const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
+   const r=state.remotes.find(x=>x.deviceId===rid),ep=r.endpoints.find(e=>e.nodeId===node);
+   const url=ep?.url||r.links.find(l=>l.nodeId===node)?.url||'';
+   return form(`编辑远端节点 ${node}`,[
+    {k:'url',label:'控制地址',full:true,required:true,placeholder:'http://地址:端口'},
+    {k:'udpHost',label:'UDP 主机',placeholder:'留空使用控制地址的主机'},
+    {k:'udpPort',label:'UDP 端口',type:'number'}
+   ],{url,udpHost:ep?.udpHost||'',udpPort:ep?.udpPort||19002},v=>{
+     let u;try{u=new URL(v.url.trim())}catch{throw new Error('控制地址格式无效')}
+     const item={nodeId:node,url:v.url.trim(),udpHost:v.udpHost.trim()||u.hostname,udpPort:v.udpPort||19002};
+     const endpoints=ep?r.endpoints.map(e=>e.nodeId===node?item:e):[...r.endpoints,item];
+     return api('/api/remotes/update',{id:rid,endpoints});
    });
+ }
+ case 'removeNode':{
+   const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
+   const r=state.remotes.find(x=>x.deviceId===rid);
+   if(!confirm(`从远端设备 ${r.name} 的地址列表中移除节点 ${node}？\n集群中的节点仍可能被自动发现并重新连接。`))return;
+   return done(await api('/api/remotes/update',{id:rid,endpoints:r.endpoints.filter(e=>e.nodeId!==node)}));
+ }
  case 'remoteSettings':return remoteSettingsForm(remote);
  case 'upgradeRemote':return upgradeDialog(remote);
  case 'upgradeStart':{
