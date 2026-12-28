@@ -827,9 +827,8 @@ async function act(action){
  switch(a){
  case 'addRemote':
    return form('新建远端集群',[
-    {k:'name',label:'集群名称',full:true,required:true},
-    {k:'ticket',label:'第一个节点的加密请求信息（可选）',type:'textarea',full:true,help:'留空则新建空集群，可以先配置映射，之后再添加节点。'}
-   ],{},v=>api('/api/remotes/create',{name:v.name,ticket:v.ticket.trim()}));
+    {k:'name',label:'集群名称',full:true,required:true,help:'新建后是空集群，可以先配置映射，再点“添加节点”加入远端服务器。'}
+   ],{},v=>api('/api/remotes/create',{name:v.name}));
  case 'editRemote':
    return form('修改远端集群名称',[{k:'name',label:'名称',full:true,required:true}],{name:remote.name},v=>api('/api/remotes/update',{id,name:v.name}));
  case 'moveMember':{

@@ -20,17 +20,7 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
     {
         var b = await Body(HttpContext);
         var d = rt.CreateCluster(Str(b, "name"));
-        var ticket = Str(b, "ticket");
-        if (ticket.Length == 0) return Json(new { deviceId = d.DeviceId, message = $"已新建远端集群 {d.Name}" });
-        try
-        {
-            var nodeId = await rt.AddNodeAsync(d.DeviceId, ticket);
-            return Json(new { deviceId = d.DeviceId, message = $"已新建远端集群 {d.Name}，节点 {nodeId} 已加入" });
-        }
-        catch (Exception ex)
-        {
-            return Json(new { deviceId = d.DeviceId, message = $"已新建远端集群 {d.Name}，但添加节点失败：{ex.Message}" });
-        }
+        return Json(new { deviceId = d.DeviceId, message = $"已新建远端集群 {d.Name}" });
     }
 
     [HttpPost("remove")]
