@@ -2,9 +2,9 @@ using Microsoft.Extensions.Primitives;
 using Tunnel.Remote;
 using Tunnel.Shared;
 
-if (args.Contains(UpgradeManager.SelfTestArg))
+if (args.Contains(SelfUpgrade.SelfTestArg))
 {
-    Environment.ExitCode = UpgradeManager.SelfTest();
+    Environment.ExitCode = SelfUpgrade.SelfTest();
     return;
 }
 
@@ -26,7 +26,7 @@ if (args.Contains("--help") || args.Contains("-h"))
     return;
 }
 
-UpgradeManager.OnStartup(options.DataDirectory);
+UpgradeManager.ForDataDirectory(options.DataDirectory).OnStartup();
 await using var host = await RemoteHost.StartAsync(options);
 var rt = host.Runtime;
 var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

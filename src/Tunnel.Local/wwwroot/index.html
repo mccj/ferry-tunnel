@@ -157,7 +157,10 @@ async function refresh(force=false){
      remoteStatus=Object.fromEntries(entries);
    }
    if(page==='logs')logs=await api('/api/logs');
-   if(page==='maintenance')history=await api('/api/history');
+   if(page==='maintenance'){
+     history=await api('/api/history');
+     localUpgrade=await api('/api/upgrade/local').catch(()=>localUpgrade);
+   }
    const active=document.activeElement;
    const editing=active&&$('#view').contains(active)&&['INPUT','SELECT','TEXTAREA'].includes(active.tagName);
    if(force||(!modalOpen&&!editing))render();
@@ -321,6 +324,7 @@ function maintenance(){
  const n=state.node;
  let html=`<div class="card"><div class="toolbar"><h3 style="margin:0;flex:1">当前本地节点</h3>${edit('修改节点设置','localSettings','primary')}</div>
  ${table(['节点名称','优先级','停止接收新连接','P2P','告警 Webhook','允许访问的内网目标'],[[esc(n.nodeName),n.priority,n.drain?'是':'否',n.enableP2P?'启用':'停用',esc(n.webhookUrl||'-'),esc(n.allowedTargets.length?n.allowedTargets.join(', '):'不限制')]])}</div>`;
+ html+=localUpgradeCard();
  html+=`<div class="card"><h3>加密备份</h3><p class="muted">备份包含远端绑定凭据和证书私钥，请妥善保管备份密码。</p><div class="toolbar">${edit('导出备份','exportBackup','primary')}${edit('导入备份','importBackup','')}</div></div>`;
  html+=`<div class="card"><h3>密码</h3><div class="toolbar">${edit('修改管理员密码','password:admin','')}${edit('设置只读密码','password:viewer','')}</div></div>`;
  html+=`<div class="card"><h3>配置历史</h3><p class="muted">每条记录保存的是执行该操作之前的配置。</p>${table(['时间','操作','操作回滚'],history.map(h=>[esc(time(h.time)),esc(h.description),edit('回滚到此操作之前','rollback:'+h.id)]))}</div>`;
@@ -539,55 +543,75 @@ function remoteSettingsForm(r){
  });
 }
 
-let upgradeRemoteId='',upgradeTimer=null;
-const upgradeStates={waiting:['等待',''],uploading:['上传中','info'],restarting:['升级中','info'],done:['成功','ok'],failed:['失败','bad'],skipped:['已跳过','warn']};
+let upgradeRemoteId='',upgradeTimer=null,upgradeRelease=null,upgradePlatform='linux-x64',localUpgrade=null;
+const upgradeStates={waiting:['等待',''],downloading:['下载中','info'],uploading:['上传中','info'],checking:['校验中','info'],restarting:['升级中','info'],done:['成功','ok'],failed:['失败','bad'],skipped:['已跳过','warn']};
+const upgradePlatforms=[['linux-x64','Linux x64（自包含）'],['linux-arm64','Linux ARM64（自包含）'],['win-x64','Windows x64（自包含）'],['portable','框架依赖（dotnet 运行）']];
+function cmpVer(a,b){
+ const parse=v=>{const s=String(v||'').replace(/^v/i,'').split('+')[0],i=s.indexOf('-');return [(i<0?s:s.slice(0,i)).split('.').map(x=>Number(x)||0),i<0?'':s.slice(i+1)]};
+ const [na,pa]=parse(a),[nb,pb]=parse(b);
+ for(let i=0;i<Math.max(na.length,nb.length);i++){const d=(na[i]||0)-(nb[i]||0);if(d)return d}
+ if(pa===pb)return 0;if(!pa)return 1;if(!pb)return -1;return pa<pb?-1:1;
+}
+function upgradeJobText(j){
+ if(!j)return '-';
+ const [label,cls]=upgradeStates[j.state]||[j.state,''];
+ return badge(['downloading','uploading'].includes(j.state)?`${label} ${j.progress}%`:label,cls)+(j.message?`<div class="muted">${esc(j.message)}</div>`:'');
+}
+const upgradeLastText=last=>last?`${last.success?badge('成功','ok'):badge('失败','bad')} ${esc(last.from)} → ${esc(last.to)}<div class="muted">${esc(last.message)} · ${time(last.time)}</div>`:'-';
+function releaseText(rel){
+ const source=`<p>升级来源：<code>${esc(rel.source)}</code> <span class="muted">（本地 appsettings.json 的 Local:UpgradeSource）</span></p>`;
+ if(!rel.latest)return source+`<p>最新版本：${badge('无法获取','bad')} <span class="muted">${esc(rel.error||'')}</span></p>`;
+ return source+`<p>最新版本：<b>${esc(rel.latest)}</b>${rel.releasePage?` <a href="${esc(rel.releasePage)}" target="_blank" rel="noopener noreferrer">发布说明</a>`:''}`+
+  ` <span class="muted">检查于 ${time(rel.checkedAt)}${rel.error?'，刷新失败：'+esc(rel.error):''}</span></p>`;
+}
 function upgradeDialog(r){
  modalOpen=true;upgradeRemoteId=r.deviceId;
  $('#modal').innerHTML=`<div class="modal"><div class="dialog"><h3>远端升级 · ${esc(r.name)}</h3>
- <div class="notice">上传 Tunnel.Remote 发布目录的 zip 压缩包（<code>dotnet publish src/Tunnel.Remote -c Release</code> 的输出）。远端保留 appsettings.json 和数据目录，新版本启动失败时自动回滚到原版本。</div>
- <div class="toolbar"><input type="file" id="upgradeFile" accept=".zip" class="grow"><button type="button" id="upgradeUpload">上传升级包</button></div>
+ <div class="notice">本地从升级来源下载与远端运行平台匹配的发布包并校验 SHA-256，再经加密控制连接传给远端，远端不需要访问外网。远端保留 appsettings.json 和数据目录，新版本启动失败时自动回滚。升级只在你确认后开始。</div>
  <div id="upgradeBody" class="muted">加载中…</div><div id="upgradeError" class="error"></div>
- <div class="actions"><button type="button" id="cancel">关闭</button></div></div></div>`;
+ <div class="actions"><button type="button" id="upgradeCheck">检查更新</button><button type="button" id="cancel">关闭</button></div></div></div>`;
  $('#cancel').onclick=closeModal;
- $('#upgradeUpload').onclick=async()=>{
-   const f=$('#upgradeFile').files[0];
-   if(!f){$('#upgradeError').textContent='请选择升级包';return}
-   const b=$('#upgradeUpload');b.disabled=true;b.textContent='上传中…';$('#upgradeError').textContent='';
-   try{
-     const res=await fetch('/api/remotes/upgrade/package?name='+encodeURIComponent(f.name),{method:'POST',credentials:'same-origin',headers:{'X-Tunnel-Request':'1','Content-Type':'application/zip'},body:f});
-     const text=await res.text();let d=null;try{d=text?JSON.parse(text):null}catch{d={error:text}}
-     if(!res.ok)throw new Error(d?.error||('上传失败 '+res.status));
-     toast('升级包已上传');$('#upgradeFile').value='';
-   }catch(err){$('#upgradeError').textContent=err.message}
-   finally{b.disabled=false;b.textContent='上传升级包'}
-   await loadUpgrade();
+ $('#upgradeCheck').onclick=async()=>{
+   const b=$('#upgradeCheck');b.disabled=true;b.textContent='检查中…';
+   try{await loadUpgrade(true)}finally{b.disabled=false;b.textContent='检查更新'}
  };
  return loadUpgrade();
 }
-async function loadUpgrade(){
+async function loadUpgrade(refresh=false){
  clearTimeout(upgradeTimer);
  const id=upgradeRemoteId,body=$('#upgradeBody');
  if(!id||!body)return;
  let d;
- try{d=await api(`/api/remotes/${encodeURIComponent(id)}/upgrade`)}
+ try{d=await api(`/api/remotes/${encodeURIComponent(id)}/upgrade${refresh?'?refresh=true':''}`)}
  catch(err){body.textContent=err.message;return}
  if(!$('#upgradeBody')||upgradeRemoteId!==id)return;
- const job=d.job,running=!!job?.running,p=d.package;
+ upgradeRelease=d.release;
+ const job=d.job,running=!!job?.running,latest=d.release.latest||'';
  const jobNode=n=>job?.nodes.find(x=>x.nodeId===n);
- let html=p?`<p>升级包：<b>${esc(p.fileName)}</b>，${bytes(p.size)}，SHA-256 <code>${esc(p.sha256.slice(0,16))}…</code>，上传于 ${time(p.uploadedAt)}</p>`:'<p class="muted">尚未上传升级包。</p>';
- html+=table(['远端节点','当前版本','重启方式','上次升级','本次升级','操作'],d.nodes.map(n=>{
-   const s=n.status||{},last=s.last,j=jobNode(n.nodeId);
-   const lastText=last?`${last.success?badge('成功','ok'):badge('失败','bad')} ${esc(last.from)} → ${esc(last.to)}<div class="muted">${esc(last.message)} · ${time(last.time)}</div>`:'-';
-   let jobText='-';
-   if(j){const [label,cls]=upgradeStates[j.state]||[j.state,''];jobText=badge(j.state==='uploading'?`${label} ${j.progress}%`:label,cls)+(j.message?`<div class="muted">${esc(j.message)}</div>`:'')}
-   return [esc(n.nodeId),n.online?esc(s.version||'-'):badge('离线','bad'),esc(s.mode==='service'?'服务管理器':s.mode==='self'?'自行重启':'-'),lastText,jobText,
-     p&&n.online&&!running?edit('升级此节点',`upgradeStart:${id}:${n.nodeId}`):''];
+ const needs=n=>n.online&&n.status?.version&&latest&&cmpVer(n.status.version,latest)<0;
+ let html=releaseText(d.release);
+ if(d.nodes.some(n=>needs(n)&&!n.status.platform))
+   html+=`<div class="toolbar"><span>部分远端版本较旧，没有上报运行平台，请选择其安装包类型：</span><select id="upgradePlatform">${upgradePlatforms.map(([v,l])=>`<option value="${v}" ${v===upgradePlatform?'selected':''}>${esc(l)}</option>`).join('')}</select></div>`;
+ html+=table(['远端节点','当前版本','平台','重启方式','上次升级','本次升级','操作'],d.nodes.map(n=>{
+   const s=n.status||{};
+   const op=running||!n.online||!latest||!s.version?'':needs(n)?edit(`升级到 ${latest}`,`upgradeStart:${id}:${n.nodeId}`):'<span class="muted">已是最新</span>';
+   return [esc(n.nodeId),n.online?esc(s.version||'-'):badge('离线','bad'),esc(s.platform||'-'),esc(s.mode==='service'?'服务管理器':s.mode==='self'?'自行重启':'-'),
+     upgradeLastText(s.last),upgradeJobText(jobNode(n.nodeId)),op];
  }),'远端没有在线节点');
- if(p&&!running&&d.nodes.length>1)html+=`<div class="toolbar" style="margin-top:12px">${edit('滚动升级全部节点',`upgradeStart:${id}:`,'primary')}<span class="muted">逐台升级，先升级跟随节点，主节点最后；任一节点失败即停止。</span></div>`;
+ if(!running&&d.nodes.filter(needs).length>1)html+=`<div class="toolbar" style="margin-top:12px">${edit(`滚动升级全部节点到 ${latest}`,`upgradeStart:${id}:`,'primary')}<span class="muted">逐台升级，先升级跟随节点，主节点最后；任一节点失败即停止。</span></div>`;
  if(running)html+='<p class="muted">升级进行中，可以关闭此窗口，升级会在后台继续。</p>';
  body.className='';body.innerHTML=html;
- $('#upgradeUpload').disabled=running;
+ const sel=$('#upgradePlatform');if(sel)sel.onchange=()=>upgradePlatform=sel.value;
  if(running)upgradeTimer=setTimeout(loadUpgrade,1500);
+}
+function localUpgradeCard(){
+ const u=localUpgrade;if(!u)return '';
+ const latest=u.release.latest||'',j=u.job,running=j&&['downloading','checking','restarting'].includes(j.state);
+ const can=u.supported&&latest&&cmpVer(u.version,latest)<0&&!running;
+ return `<div class="card"><div class="toolbar"><h3 style="margin:0;flex:1">程序升级</h3>${edit('检查更新','localUpgradeCheck','')}${can?edit(`升级本节点到 ${latest}`,'localUpgrade:'+latest,'primary'):''}</div>
+ ${releaseText(u.release)}
+ ${table(['本节点版本','平台','重启方式','上次升级','本次升级'],[[esc(u.version)+(latest&&cmpVer(u.version,latest)>=0?' '+badge('已是最新','ok'):''),esc(u.platform),u.mode==='service'?'服务管理器':'自行重启',upgradeLastText(u.last),upgradeJobText(j)]])}
+ <p class="muted">只升级当前登录的这个本地节点，本地集群中的其他节点请分别登录各自的管理台升级。升级前建议先在节点设置中启用“停止接收新连接”。${u.supported?'':'当前运行方式不支持在线升级。'}</p></div>`;
 }
 
 async function act(action){
@@ -620,11 +644,23 @@ async function act(action){
  case 'upgradeRemote':return upgradeDialog(remote);
  case 'upgradeStart':{
    const [rid,node]=id.split(':');
+   const version=upgradeRelease?.latest;
+   if(!version)throw new Error('还没有获取到最新版本，请先检查更新');
    const target=node?`节点 ${node}`:'全部节点（逐台滚动升级）';
-   if(!confirm(`升级 ${target}？升级期间该节点会短暂中断，失败时自动回滚。`))return;
-   await api(`/api/remotes/${encodeURIComponent(rid)}/upgrade`,{nodeId:node||''});
+   if(!confirm(`确认将远端 ${remoteName(rid)} 的${target}升级到 ${version}？\n升级包从 ${upgradeRelease.source} 下载并校验 SHA-256。升级期间该节点会短暂中断，新版本启动失败时自动回滚。`))return;
+   await api(`/api/remotes/${encodeURIComponent(rid)}/upgrade`,{nodeId:node||'',version,platform:$('#upgradePlatform')?upgradePlatform:''});
    toast('已开始升级');
    return loadUpgrade();
+ }
+ case 'localUpgradeCheck':
+   localUpgrade=await api('/api/upgrade/local?refresh=true');
+   render();
+   return toast(localUpgrade.release.latest?'最新版本 '+localUpgrade.release.latest:'无法获取最新版本');
+ case 'localUpgrade':{
+   if(!confirm(`确认将本地节点 ${state.node.nodeName} 从 ${localUpgrade.version} 升级到 ${id}？\n升级包从 ${localUpgrade.release.source} 下载并校验 SHA-256。升级期间管理台和本节点的转发会短暂中断，新版本启动失败时自动回滚；重启后可能需要重新登录。`))return;
+   await api('/api/upgrade/local',{version:id});
+   toast('已开始升级本节点');
+   return refresh(true);
  }
  case 'removeRemote':{
    if(!confirm(`解除与远端设备 ${remote.name} 的绑定？该远端上的映射也会删除。`))return;

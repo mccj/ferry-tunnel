@@ -23,6 +23,8 @@ public sealed class LocalOptions
     public bool DisableP2P { get; set; }
     public bool DisableDirectLan { get; set; }
     public List<string> AllowedTargets { get; set; } = [];
+    public string UpgradeSource { get; set; } = ReleaseSource.DefaultUrl;
+    public string UpgradeMode { get; set; } = "self";
 }
 
 /// <summary>

@@ -135,6 +135,7 @@ public sealed class LocalHost : IAsyncDisposable
         app.UseDefaultFiles();
         app.UseStaticFiles();
         app.MapControllers();
+        app.MapGet("/healthz", () => Results.Text("ok"));
     }
 
     public async ValueTask DisposeAsync()

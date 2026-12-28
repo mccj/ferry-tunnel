@@ -75,18 +75,13 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
     }
 
     [HttpGet("{id}/upgrade")]
-    public async Task<IResult> UpgradeStatus(string id) => Json(await rt.UpgradeViewAsync(id));
-
-    [HttpPost("upgrade/package")]
-    [RequestSizeLimit(LocalRuntime.MaxUpgradePackageBytes + 1024 * 1024)]
-    public async Task<IResult> UpgradePackage([FromQuery] string? name) =>
-        Json(await rt.SaveUpgradePackageAsync(HttpContext.Request.Body, name ?? "remote.zip", HttpContext.RequestAborted));
+    public async Task<IResult> UpgradeStatus(string id, [FromQuery] bool refresh = false) => Json(await rt.UpgradeViewAsync(id, refresh));
 
     [HttpPost("{id}/upgrade")]
     public async Task<IResult> StartUpgrade(string id)
     {
         var b = await Body(HttpContext);
-        rt.StartUpgrade(id, Str(b, "nodeId"));
+        rt.StartUpgrade(id, Str(b, "nodeId"), Str(b, "version"), Str(b, "platform"));
         return Json(new { ok = true, message = "已开始升级" });
     }
 

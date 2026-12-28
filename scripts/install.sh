@@ -174,11 +174,11 @@ if [ "$FIRST" = 1 ]; then
     fi
     printf '%s' "$PUBLIC_HOST" | grep -Eq '^[A-Za-z0-9.:-]+$' || die "公网地址无效：$PUBLIC_HOST"
     set_json "$DIR/appsettings.json" PublicHost "$PUBLIC_HOST"
-    [ "$USE_SYSTEMD" = 1 ] && set_json "$DIR/appsettings.json" UpgradeMode service
   else
     ADMIN_PASSWORD=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16 || true)
     set_json "$DIR/appsettings.json" AdminPassword "$ADMIN_PASSWORD"
   fi
+  if [ "$USE_SYSTEMD" = 1 ]; then set_json "$DIR/appsettings.json" UpgradeMode service; fi
 fi
 
 if [ "$os" = linux ] && [ "$PORTABLE" = 0 ]; then
