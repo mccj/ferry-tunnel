@@ -143,3 +143,7 @@ dotnet test                              # 端到端集成测试
 | `src/Tunnel.Local` | 本地节点与管理台 |
 | `src/Tunnel.Shared` | 两端共用的模型、加密控制连接、多路复用和 P2P 传输 |
 | `tests/Tunnel.Tests` | 集成测试 |
+
+## 许可
+
+[Ferry 内网通道许可协议](LICENSE)：可免费使用、修改、分发（含商用），需保留版权与许可声明；**禁止将本项目的任何内容用于 AI 模型训练或构建训练数据集**。

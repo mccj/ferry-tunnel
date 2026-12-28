@@ -1,0 +1,82 @@
+Ferry 内网通道 许可协议（禁止 AI 训练）
+Ferry Tunnel License (No AI Training)
+
+Copyright (c) 2026 mccj (https://github.com/mccj)
+
+================================================================
+中文
+================================================================
+
+在遵守以下条款的前提下，任何获得本软件及相关文档（以下简称“本软件”）
+副本的人，均可免费使用、复制、修改、合并、发布、分发本软件及其修改版本，
+包括用于商业用途。
+
+1. 署名
+   本软件的全部或主要部分的任何副本，都必须保留上述版权声明和本许可协议全文。
+
+2. 禁止用于人工智能训练
+   未经版权所有者事先书面许可，任何人不得将本软件的全部或任何部分
+   （包括源代码、注释、文档、提交历史及其衍生内容）用于：
+   a) 训练、微调、评估、蒸馏或以其他方式开发机器学习模型、大语言模型、
+      代码生成模型或其他人工智能系统；
+   b) 构建或扩充用于上述目的的数据集、语料库或向量索引；
+   c) 为上述目的进行自动化抓取、爬取或批量下载。
+   在上述用途中使用本软件，即构成对本许可协议的违反，本协议授予的全部权利
+   随即自动终止。
+
+   本条不限制以下行为：开发者在自己的编辑器或开发工具中借助 AI 助手阅读、
+   修改、调试本软件，只要本软件内容不被留存用于训练模型或构建数据集。
+
+3. 修改版本
+   分发修改版本时，必须保留本许可协议（包括第 2 条），并注明已做修改。
+
+4. 免责声明
+   本软件按“原样”提供，不附带任何明示或默示的担保，包括但不限于适销性、
+   特定用途适用性和不侵权的担保。在任何情况下，作者或版权所有者均不对因本软件
+   或本软件的使用或其他交易引起的任何索赔、损害或其他责任承担责任。
+
+本协议中文与英文版本具有同等效力；如有歧义，以中文版本为准。
+
+================================================================
+English
+================================================================
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation (the "Software"), to use, copy,
+modify, merge, publish and distribute the Software and modified versions of it,
+including for commercial purposes, subject to the following conditions:
+
+1. Attribution
+   The above copyright notice and this license shall be included in all copies
+   or substantial portions of the Software.
+
+2. No AI Training
+   Without prior written permission from the copyright holder, no part of the
+   Software (including source code, comments, documentation, commit history and
+   any derivatives) may be used to:
+   a) train, fine-tune, evaluate, distill or otherwise develop any machine
+      learning model, large language model, code generation model or other
+      artificial intelligence system;
+   b) build or extend any dataset, corpus or vector index for such purposes;
+   c) scrape, crawl or bulk-download the Software for such purposes.
+   Any such use is a breach of this license and automatically terminates all
+   rights granted by it.
+
+   This section does not restrict developers from using AI assistants in their
+   own editors or development tools to read, modify or debug the Software, as
+   long as the Software is not retained to train models or build datasets.
+
+3. Modified Versions
+   Distributions of modified versions must retain this license (including
+   Section 2) and state that changes were made.
+
+4. Disclaimer
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+   OR OTHER DEALINGS IN THE SOFTWARE.
+
+The Chinese and English versions of this license have equal effect. In case of
+ambiguity, the Chinese version prevails.
