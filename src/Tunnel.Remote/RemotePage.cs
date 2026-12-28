@@ -20,7 +20,7 @@ public static class RemotePage
             ("服务状态", !rt.Consensus.Clustered ? "正常（单节点）" : rt.Consensus.Available ? "正常（集群）" : "不可用（集群失去多数节点）"));
 
         var program = Grid(
-            ("程序版本", $"内网通道 {C.Version}"),
+            ("程序版本", $"ferry-tunnel {C.Version}"),
             ("通信协议", $"v{C.Protocol}"),
             ("运行环境", RuntimeInformation.FrameworkDescription),
             ("运行标识", $"{RuntimeInformation.RuntimeIdentifier} / 进程 {RuntimeInformation.ProcessArchitecture}"),
@@ -73,7 +73,7 @@ public static class RemotePage
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>内网通道</title>
+<title>ferry-tunnel</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f5f9;color:#1d2939;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
 header{background:#14243d;color:white;padding:18px 28px}h1{font-size:19px;margin:0}header p{margin:4px 0 0;color:#a9b8d0}
@@ -87,14 +87,14 @@ footer{color:#94a3b8;text-align:center;margin:8px 0 24px}
 </style>
 </head>
 <body>
-<header><h1>内网通道 · 远端服务</h1><p>远端服务正在运行。业务配置请在本地管理台完成。</p></header>
+<header><h1>ferry-tunnel · 远端服务</h1><p>远端服务正在运行。业务配置请在本地管理台完成。</p></header>
 <main>
 <div class="card"><h2>加密请求信息</h2>{{pairing}}</div>
 <div class="card"><h2>服务器</h2>{{server}}</div>
 <div class="card"><h2>程序与运行环境</h2>{{program}}</div>
 <div class="card"><h2>服务端口</h2>{{ports}}</div>
 </main>
-<footer>内网通道 {{C.Version}} · 页面生成于 {{now:yyyy-MM-dd HH:mm:ss}}</footer>
+<footer>ferry-tunnel {{C.Version}} · 页面生成于 {{now:yyyy-MM-dd HH:mm:ss}}</footer>
 <script>
 const copy=document.getElementById('copy');
 if(copy)copy.onclick=async()=>{const t=document.getElementById('ticket');try{await navigator.clipboard.writeText(t.value)}catch{t.select();document.execCommand('copy')}copy.textContent='已复制'};
@@ -128,7 +128,7 @@ if(copy)copy.onclick=async()=>{const t=document.getElementById('ticket');try{awa
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>内网通道 - 远端系统信息</title>
+<title>ferry-tunnel - 远端系统信息</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f5f9;color:#1d2939;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
 header{background:#14243d;color:white;padding:18px 28px;display:flex;justify-content:space-between;align-items:center}
@@ -140,7 +140,7 @@ input{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:6px;margin:
 </style>
 </head>
 <body>
-<header><h1>内网通道 · 远端系统信息</h1><button id="logout" hidden>退出</button></header>
+<header><h1>ferry-tunnel · 远端系统信息</h1><button id="logout" hidden>退出</button></header>
 <main>
 <form id="login" class="card"><h2>请输入授权密码</h2><input id="password" type="password" autocomplete="current-password" required><button type="submit">进入</button><p id="error" class="error"></p></form>
 <section id="content" hidden><div id="info"></div></section>

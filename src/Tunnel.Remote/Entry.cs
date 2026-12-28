@@ -17,7 +17,7 @@ var options = ReadOptions();
 if (args.Contains("--help") || args.Contains("-h"))
 {
     Console.WriteLine("""
-    内网通道 - 远端
+    ferry-tunnel - 远端
       --Remote:PublicHost=<地址>       公网地址
       --Remote:DataDirectory=<目录>    数据目录
       --reset-binding                 启动前解除当前绑定并生成新的配对信息
@@ -72,7 +72,7 @@ if (rt.Consensus.Clustered)
 rt.WriteTicketFiles();
 var ticket = rt.CreateTicket();
 Console.WriteLine("========================================");
-Console.WriteLine($"内网通道远端 {C.Version}  节点 {rt.NodeId}");
+Console.WriteLine($"ferry-tunnel 远端 {C.Version}  节点 {rt.NodeId}");
 Console.WriteLine($"设备编号: {rt.DeviceId}");
 if (string.IsNullOrEmpty(rt.Consensus.State.OwnerClusterId))
 {

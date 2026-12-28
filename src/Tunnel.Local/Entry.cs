@@ -7,7 +7,7 @@ var options = builder.Configuration.GetSection("Local").Get<LocalOptions>() ?? n
 if (args.Contains("--help") || args.Contains("-h"))
 {
     Console.WriteLine("""
-    内网通道 - 本地
+    ferry-tunnel - 本地
       --Local:AdminPort=19100          管理台端口
       --Local:BindAddress=127.0.0.1    管理台监听地址
       --Local:DataDirectory=data       数据目录
@@ -26,7 +26,7 @@ var debugLogin = false;
 debugLogin = true;
 #endif
 await using var host = await LocalHost.StartAsync(options, webRoot, debugLogin: debugLogin);
-Console.WriteLine($"内网通道本地 {C.Version}  节点 {host.Runtime.NodeId}");
+Console.WriteLine($"ferry-tunnel 本地 {C.Version}  节点 {host.Runtime.NodeId}");
 Console.WriteLine($"管理台: http://{Net.HostPort(options.BindAddress is "0.0.0.0" or "::" ? "127.0.0.1" : options.BindAddress, options.AdminPort)}");
 if (host.Runtime.InitialPassword != null)
     Console.WriteLine($"初始管理密码: {host.Runtime.InitialPassword}");
