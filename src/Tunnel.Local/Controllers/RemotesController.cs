@@ -26,10 +26,9 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
     [HttpPost("remove")]
     public async Task<IResult> Remove()
     {
-        var ctx = HttpContext;
-        var b = await Body(ctx);
-        await rt.DeleteClusterAsync(Str(b, "id"), Bool(b, "forceLocal"));
-        return Json(new { ok = true });
+        var b = await Body(HttpContext);
+        rt.DeleteCluster(Str(b, "id"));
+        return Json(new { ok = true, message = "远端集群已删除" });
     }
 
     [HttpPost("update")]
@@ -130,7 +129,25 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         var b = await Body(HttpContext);
         var nodeId = Str(b, "nodeId");
         await rt.RemoveNodeAsync(id, nodeId);
-        return Json(new { ok = true, message = $"节点 {nodeId} 已移出远端集群" });
+        return Json(new { ok = true, message = $"节点 {nodeId} 已移出，放入未分配节点" });
+    }
+
+    [HttpPost("spares/assign")]
+    public async Task<IResult> SpareAssign()
+    {
+        var b = await Body(HttpContext);
+        var target = Str(b, "target");
+        var nodeId = await rt.AssignSpareAsync(Str(b, "id"), target, Str(b, "ticket"));
+        var name = rt.Get<RemoteDevice>("remote", target)?.Name ?? target;
+        return Json(new { ok = true, message = $"节点 {nodeId} 已加入 {name}" });
+    }
+
+    [HttpPost("spares/remove")]
+    public async Task<IResult> SpareRemove()
+    {
+        var b = await Body(HttpContext);
+        rt.RemoveSpare(Str(b, "id"));
+        return Json(new { ok = true, message = "已删除未分配节点记录" });
     }
 
     [HttpPost("{id}/members/move")]

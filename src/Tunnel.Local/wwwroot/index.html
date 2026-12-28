@@ -421,13 +421,13 @@ function topology(){
 
 function remotes(){
  let html=`<div class="toolbar">${edit('新建集群','addRemote','primary')}</div>`;
- if(!state.remotes.length)return html+'<div class="card muted">还没有远端集群。新建一个集群，再把远端服务器添加为节点；单台远端就是只有一个节点的集群。</div>';
+ if(!state.remotes.length)html+='<div class="card muted">还没有远端集群。新建一个集群，再把远端服务器添加为节点；单台远端就是只有一个节点的集群。</div>';
  for(const r of state.remotes){
    const s=remoteStatus[r.deviceId],rid=r.deviceId;
    const empty=!r.endpoints.length&&!r.links.length;
    const count=s?.nodes?.length||r.endpoints.length;
    html+=`<div class="card"><div class="top" style="margin-bottom:12px"><div><h3 style="margin:0">${esc(r.name)} ${empty?badge('空集群','warn'):r.online?badge('在线','ok'):badge('离线','bad')}</h3><div class="muted">集群编号 ${esc(rid)}${empty?'':` · ${count} 个节点`}</div></div>
-   <div>${edit('添加节点','addMember:'+rid)}${edit('集群设置','remoteSettings:'+rid)}${edit('修改名称','editRemote:'+rid)}${edit('删除集群','removeRemote:'+rid,'small danger')}</div></div>`;
+   <div>${edit('添加节点','addMember:'+rid)}${edit('集群设置','remoteSettings:'+rid)}${edit('修改名称','editRemote:'+rid)}${empty?edit('删除集群','removeRemote:'+rid,'small danger'):''}</div></div>`;
    if(r.publishError)html+=`<div class="notice">${esc(r.publishError)}</div>`;
    if(empty){html+='<p class="muted">集群中还没有节点。点“添加节点”并粘贴远端服务器的加密请求信息，节点加入后自动应用本集群的映射和设置。</p></div>';continue}
    const ids=[...new Set([...r.links.map(l=>l.nodeId),...(s?.nodes||[]).map(n=>n.nodeId)])].sort();
@@ -435,6 +435,7 @@ function remotes(){
    html+=table(['远端节点','地址','连接','延迟','服务器','系统','版本','集群角色','资源','操作'],ids.map(id=>{
      const l=r.links.find(x=>x.nodeId===id),n=s?.nodes?.find(x=>x.nodeId===id),ep=r.endpoints.find(e=>e.nodeId===id);
      const ops=edit('编辑',`editNode:${rid}:${id}`)+(n?edit('升级','upgradeRemote:'+rid)+(movable&&!n.offline?edit('迁移',`moveMember:${rid}:${id}`):'')+edit('移出',`removeMember:${rid}:${id}`,'small danger'):
+       ep&&!r.online?edit('移出',`removeMember:${rid}:${id}`,'small danger'):
        ep&&r.endpoints.length>1?edit('移除地址',`removeNode:${rid}:${id}`,'small danger'):'');
      const conn=l?(l.online?badge('已连接','ok'):badge('未连接','bad')+(l.error?`<div class="muted">${esc(l.error)}</div>`:'')):'-';
      const info=!n?['-','-','-','-','-']:n.offline?[badge('离线','bad'),'-','-','-','-']:
@@ -442,6 +443,13 @@ function remotes(){
      return [esc(id),esc(l?.url||ep?.url||'-')+(r.pinnedNodes?.includes(id)?' '+badge('手动','warn'):''),conn,l?.online?esc(l.latencyMs+' ms'):'-',...info,ops];
    }));
    html+='</div>';
+ }
+ const spares=state.spares||[];
+ if(spares.length){
+   html+=`<div class="card"><h3>未分配节点</h3><p class="muted">从集群移出的远端节点，已恢复为未绑定的单台远端，可以加入任意集群。</p>${table(['远端节点','地址','原集群','移出时间','状态','操作'],spares.map(sp=>[
+     esc(sp.nodeId),esc(sp.url||'-'),esc(sp.fromCluster),time(sp.removedAt),
+     sp.hasTicket?badge('可直接加入','ok'):badge(sp.expiresAt?'加密请求信息已过期':'需要新的加密请求信息','warn'),
+     edit('加入集群','assignSpare:'+sp.id)+edit('删除','removeSpare:'+sp.id,'small danger')]))}</div>`;
  }
  return html;
 }
@@ -839,6 +847,21 @@ async function act(action){
    ],{target:others[0]?.deviceId},v=>api(`/api/remotes/${encodeURIComponent(rid)}/members/move`,{nodeId:node,target:v.target}),
    `<div class="notice" style="grid-column:1/-1">节点会退出 ${esc(remoteName(rid))}，清除原集群的身份、绑定和配置，然后加入目标集群并应用目标集群的映射，期间该节点的转发会中断几秒。当前集群只剩这一个节点时会变为空集群，映射保留。</div>`);
  }
+ case 'assignSpare':{
+   const sp=(state.spares||[]).find(x=>x.id===id);
+   if(!sp)throw new Error('未分配节点不存在');
+   if(!state.remotes.length)throw new Error('请先新建远端集群');
+   const fields=[{k:'target',label:'目标集群',type:'select',full:true,options:state.remotes.map(x=>[x.deviceId,x.name+(x.endpoints.length?'':'（空集群）')])}];
+   if(!sp.hasTicket)fields.push({k:'ticket',label:'远端的加密请求信息',type:'textarea',full:true,required:true,
+     help:sp.expiresAt?'移出时保存的加密请求信息已过期，请从该远端首页、控制台或数据目录的 ticket-v2.txt 复制新的。':'该节点移出时不在线，请从该远端首页、控制台或数据目录的 ticket-v2.txt 复制新的加密请求信息。'});
+   return form(`将节点 ${sp.nodeId} 加入集群`,fields,{target:state.remotes[0].deviceId},
+     v=>api('/api/remotes/spares/assign',{id,target:v.target,ticket:(v.ticket||'').trim()}));
+ }
+ case 'removeSpare':{
+   const sp=(state.spares||[]).find(x=>x.id===id);
+   if(!confirm(`删除未分配节点 ${sp?.nodeId||id} 的记录？\n只删除本地记录，该远端仍是未绑定的单台远端，之后可以用它的加密请求信息重新添加。`))return;
+   return done(await api('/api/remotes/spares/remove',{id}));
+ }
  case 'editNode':{
    const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
    const r=state.remotes.find(x=>x.deviceId===rid),ep=r.endpoints.find(e=>e.nodeId===node);
@@ -854,8 +877,13 @@ async function act(action){
    '<div class="notice" style="grid-column:1/-1">远端集群按多数派工作，建议使用 3 台或更多奇数台。只有 2 台时任意一台离线，集群都会暂停转发和配置修改。新远端需要能被现有节点访问到控制端口，加入通常在几秒内完成。</div>');
  case 'removeMember':{
    const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
+   const r=state.remotes.find(x=>x.deviceId===rid);
+   if(!r.online){
+     if(!confirm(`远端集群 ${r.name} 当前不在线，无法通知节点 ${node}。\n只从本地移出该节点并放入未分配节点；该服务器恢复后需要以 --reset-binding 启动，再用新的加密请求信息加入集群。`))return;
+     return done(await api(`/api/remotes/${encodeURIComponent(rid)}/members/remove`,{nodeId:node}));
+   }
    const last=(remoteStatus[rid]?.nodes?.length||1)<=1;
-   if(!confirm(`将节点 ${node} 移出远端集群 ${remoteName(rid)}？\n该节点会清除集群身份、绑定和配置，恢复为未绑定的单台远端。`+(last?'\n这是集群中最后一个节点，移出后集群变为空集群，映射保留。':'其他节点自动更新成员列表。')))return;
+   if(!confirm(`将节点 ${node} 移出远端集群 ${remoteName(rid)}？\n该节点会清除集群身份、绑定和配置，恢复为未绑定的单台远端，并放入未分配节点，之后可以加入任意集群。`+(last?'\n这是集群中最后一个节点，移出后集群变为空集群，映射保留。':'其他节点自动更新成员列表。')))return;
    return done(await api(`/api/remotes/${encodeURIComponent(rid)}/members/remove`,{nodeId:node}));
  }
  case 'removeNode':{
@@ -887,13 +915,8 @@ async function act(action){
    return refresh(true);
  }
  case 'removeRemote':{
-   if(!confirm(`删除远端集群 ${remote.name}？\n集群中的全部节点会清除集群身份、绑定和配置，恢复为未绑定的单台远端；本集群的映射也会删除。`))return;
-   try{return done(await api('/api/remotes/remove',{id,forceLocal:false}))}
-   catch(e){
-     if(confirm(e.message+'\n是否仅从本地删除？之后需要在各远端以 --reset-binding 启动重置绑定。'))
-       return done(await api('/api/remotes/remove',{id,forceLocal:true}));
-     throw e;
-   }
+   if(!confirm(`删除空集群 ${remote.name}？\n本集群的映射和设置也会删除。`))return;
+   return done(await api('/api/remotes/remove',{id}));
  }
  case 'addMapping':return mappingForm(null);
  case 'editMapping':return mappingForm(state.mappings.find(x=>x.mapping.id===id));

@@ -520,11 +520,33 @@ public sealed class IntegrationTests : IAsyncLifetime
         var legacy = await Add(l, rs[2]);
         await Until(() => l.Runtime.Get<RemoteDevice>("remote", legacy.DeviceId)!.PrivateKey.Length > 0, 30, "未取得旧集群的身份");
 
-        // Deleting B returns both nodes to unbound single remotes.
-        await l.Runtime.DeleteClusterAsync(b.DeviceId, false);
-        await Until(() => rs.Take(2).All(r => r.Runtime.DeviceId != b.DeviceId && r.Runtime.ClusterSecret == null &&
-            string.IsNullOrEmpty(r.Runtime.Consensus.State.OwnerClusterId)), 30, "删除集群后节点未恢复为单台远端");
+        // A cluster with nodes cannot be deleted; removing every node returns them to unbound single remotes first.
+        Assert.Throws<ArgumentException>(() => l.Runtime.DeleteCluster(b.DeviceId));
+
+        // A removed node is kept as unassigned with the ticket of its next identity, and can join any cluster later.
+        var spare = await l.Runtime.RemoveNodeAsync(b.DeviceId, "n2");
+        Assert.NotEmpty(spare.Ticket);
+        Assert.NotNull(l.Runtime.Get<SpareNode>("spare", spare.Id));
+        await Until(() => rs[1].Runtime.ClusterSecret == null && string.IsNullOrEmpty(rs[1].Runtime.Consensus.State.OwnerClusterId), 30, "移出后节点未恢复为单台远端");
+        Assert.Equal("n2", await l.Runtime.AssignSpareAsync(spare.Id, a.DeviceId));
+        await Until(() => rs[1].Runtime.DeviceId == a.DeviceId && l.Runtime.Connected(a.DeviceId).Count == 1, 30, "未分配节点未加入集群");
+        Assert.Null(l.Runtime.Get<SpareNode>("spare", spare.Id));
+
+        await l.Runtime.RemoveNodeAsync(b.DeviceId, "n1");
+        await Until(() => rs[0].Runtime.DeviceId != b.DeviceId && rs[0].Runtime.ClusterSecret == null &&
+            string.IsNullOrEmpty(rs[0].Runtime.Consensus.State.OwnerClusterId), 30, "最后一个节点移出后未恢复为单台远端");
+        l.Runtime.DeleteCluster(b.DeviceId);
         Assert.Null(l.Runtime.Get<RemoteDevice>("remote", b.DeviceId));
+
+        // An unreachable cluster can still be emptied locally; its node has no known ticket and needs a new one to be assigned.
+        await rs[2].DisposeAsync();
+        await Until(() => l.Runtime.Connected(legacy.DeviceId).Count == 0, 30, "远端停止后仍显示在线");
+        var offline = await l.Runtime.RemoveNodeAsync(legacy.DeviceId, "n3");
+        Assert.Empty(offline.Ticket);
+        Assert.Empty(l.Runtime.Get<RemoteDevice>("remote", legacy.DeviceId)!.Endpoints);
+        await Assert.ThrowsAsync<ArgumentException>(() => l.Runtime.AssignSpareAsync(offline.Id, a.DeviceId));
+        l.Runtime.DeleteCluster(legacy.DeviceId);
+        l.Runtime.RemoveSpare(offline.Id);
     }
 
     [Fact]

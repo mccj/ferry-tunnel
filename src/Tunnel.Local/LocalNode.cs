@@ -161,7 +161,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
         _state.Records[key] = new SyncRecord { Kind = kind, Id = id, Clock = clock, Writer = _state.NodeId, Deleted = true };
     }
 
-    private static bool IsBusiness(SyncRecord r) => r.Kind is "remote" or "mapping" or "certificate" or "settings" or "service" or "visitor";
+    private static bool IsBusiness(SyncRecord r) => r.Kind is "remote" or "spare" or "mapping" or "certificate" or "settings" or "service" or "visitor";
 
     public void Change(string description, Action<Editor> action, bool history = true)
     {

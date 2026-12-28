@@ -574,10 +574,6 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
                 if (data.TryGetProperty("leave", out var leave) && leave.GetBoolean()) LeaveAlone();
                 return new { ticket, nodeId = NodeId };
             }
-            case "cluster.dissolve":
-                await DissolveAsync();
-                Log.Audit("本地集群删除了远端集群，全部节点恢复为未绑定的单台远端");
-                return true;
             case "upgrade.status":
                 return Upgrades.Status();
             case "upgrade.begin":

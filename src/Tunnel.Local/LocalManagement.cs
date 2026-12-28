@@ -115,6 +115,16 @@ public sealed partial class LocalRuntime
                     publicEndpoints = Udp.PublicEndpoints.ToDictionary()
                 },
                 remotes,
+                spares = List<SpareNode>("spare").OrderBy(s => s.RemovedAt).Select(s => new
+                {
+                    s.Id,
+                    s.NodeId,
+                    s.Url,
+                    s.FromCluster,
+                    s.RemovedAt,
+                    s.ExpiresAt,
+                    hasTicket = s.Ticket.Length > 0 && s.ExpiresAt > DateTimeOffset.UtcNow
+                }),
                 mappings = List<LocalMapping>("mapping"),
                 certificates,
                 services = List<PrivateService>("service"),

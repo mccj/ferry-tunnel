@@ -168,13 +168,6 @@ public sealed partial class RemoteRuntime
         Leave(1000);
     }
 
-    /// <summary>Every member leaves and becomes an unbound standalone remote.</summary>
-    public async Task DissolveAsync()
-    {
-        foreach (var url in Consensus.Transport.Peers.Values) await TellLeaveAsync(url);
-        Leave(1000);
-    }
-
     /// <summary>The owner keeps the cluster identity so it can restart the cluster from an empty state.</summary>
     public object ExportIdentity()
     {

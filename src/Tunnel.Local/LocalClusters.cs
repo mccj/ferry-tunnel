@@ -44,23 +44,26 @@ public sealed partial class LocalRuntime
 
         // A moved node is still restarting with its new identity for a moment.
         var end = Environment.TickCount64 + (waitForRemote ? 30000 : 0);
+        string nodeId;
         while (true)
         {
             try
             {
                 if (Connected(clusterId).Count > 0)
-                {
-                    var r = await Require(clusterId).CallAsync("cluster.add", new { ticket = ticketText }, 90);
-                    return r.GetProperty("nodeId").GetString() ?? "";
-                }
-                if (d.Endpoints.Count == 0) return await BootstrapAsync(d, t);
-                throw new InvalidOperationException("集群节点当前都不在线，无法添加节点");
+                    nodeId = (await Require(clusterId).CallAsync("cluster.add", new { ticket = ticketText }, 90)).GetProperty("nodeId").GetString() ?? "";
+                else if (d.Endpoints.Count == 0)
+                    nodeId = await BootstrapAsync(d, t);
+                else
+                    throw new InvalidOperationException("集群节点当前都不在线，无法添加节点");
+                break;
             }
             catch (Exception ex) when (ex is not ArgumentException && !_cts.IsCancellationRequested && Environment.TickCount64 < end)
             {
                 await Task.Delay(1000, _cts.Token);
             }
         }
+        if (Get<SpareNode>("spare", t.DeviceId) != null) Change($"未分配节点 {nodeId} 加入集群", e => e.Delete("spare", t.DeviceId));
+        return nodeId;
     }
 
     /// <summary>The first node of an empty cluster receives the identity from the local console and is then claimed like a single remote.</summary>
@@ -114,20 +117,44 @@ public sealed partial class LocalRuntime
         return status.GetProperty("nodes").GetArrayLength();
     }
 
-    /// <summary>Removes a node; the node clears the cluster identity and returns to an unbound single remote. The last node leaves the cluster empty.</summary>
-    public async Task<string?> RemoveNodeAsync(string clusterId, string nodeId, bool prepareMove = false)
+    /// <summary>
+    /// Removes a node; it clears the cluster identity, becomes an unbound single remote and is kept as an unassigned node.
+    /// The last node leaves the cluster empty.
+    /// </summary>
+    public async Task<SpareNode> RemoveNodeAsync(string clusterId, string nodeId, bool requireOnline = false)
     {
         var d = Get<RemoteDevice>("remote", clusterId) ?? throw new ArgumentException("远端集群不存在");
-        string? ticket = null;
+        var url = d.Endpoints.FirstOrDefault(e => e.NodeId == nodeId)?.Url ?? _links.GetValueOrDefault(clusterId + "/" + nodeId)?.Endpoint.Url ?? "";
+        var spare = new SpareNode { Id = C.Id(12), NodeId = nodeId, Url = url, FromCluster = d.Name, RemovedAt = DateTimeOffset.UtcNow };
         var node = LinkFor(clusterId, nodeId);
-        if (prepareMove)
+        if (node == null && requireOnline) throw new InvalidOperationException($"节点 {nodeId} 当前不在线，无法迁移");
+        if (node != null)
         {
-            if (node == null) throw new InvalidOperationException($"节点 {nodeId} 当前不在线，无法迁移");
-            ticket = (await node.CallAsync("cluster.leave", new { leave = false }, 15)).GetProperty("ticket").GetString();
+            // The node fixes the identity it will use after leaving, so it can be added elsewhere without copying a new ticket.
+            spare.Ticket = (await node.CallAsync("cluster.leave", new { leave = false }, 15)).GetProperty("ticket").GetString() ?? "";
+            var t = Ticket.Decrypt(spare.Ticket);
+            spare.Id = t.DeviceId;
+            spare.ExpiresAt = t.ExpiresAt;
+            if (t.Endpoints.Count > 0) spare.Url = t.Endpoints[0].Url;
+        }
+        if (Connected(clusterId).Count == 0)
+        {
+            // Nothing to tell when the whole cluster is unreachable; a node that comes back needs --reset-binding.
+            if (d.Endpoints.RemoveAll(e => e.NodeId == nodeId) == 0) throw new ArgumentException("远端节点不存在");
+            d.PinnedNodes.Remove(nodeId);
+            ClearDiscovered(clusterId);
+            Change($"远端集群 {d.Name} 不在线，从本地移除节点 {nodeId}", e =>
+            {
+                e.Put("remote", clusterId, d);
+                e.Put("spare", spare.Id, spare);
+            });
+            Log.Audit($"远端集群 {d.Name} 不在线，从本地移除了节点 {nodeId}");
+            return spare;
         }
         if (await MemberCountAsync(clusterId) > 1)
         {
             await Require(clusterId).CallAsync("cluster.remove", new { nodeId }, 30);
+            Change($"远端集群 {d.Name} 移出节点 {nodeId}", e => e.Put("spare", spare.Id, spare));
         }
         else
         {
@@ -137,41 +164,55 @@ public sealed partial class LocalRuntime
             current.Endpoints = [];
             current.PinnedNodes = [];
             ClearDiscovered(clusterId);
-            Change($"远端集群 {current.Name} 的最后一个节点 {nodeId} 已移出", e => e.Put("remote", clusterId, current));
+            Change($"远端集群 {current.Name} 的最后一个节点 {nodeId} 已移出", e =>
+            {
+                e.Put("remote", clusterId, current);
+                e.Put("spare", spare.Id, spare);
+            });
         }
-        Log.Audit($"远端集群 {d.Name} 移出了节点 {nodeId}");
-        return ticket;
+        Log.Audit($"远端集群 {d.Name} 移出了节点 {nodeId}，放入未分配节点");
+        return spare;
     }
 
     public async Task<string> MoveNodeAsync(string clusterId, string nodeId, string targetId)
     {
         if (clusterId == targetId) throw new ArgumentException("目标集群与当前集群相同");
         var target = Get<RemoteDevice>("remote", targetId) ?? throw new ArgumentException("目标远端集群不存在");
-        var ticket = await RemoveNodeAsync(clusterId, nodeId, true);
+        var spare = await RemoveNodeAsync(clusterId, nodeId, true);
         try
         {
-            var joined = await AddNodeAsync(targetId, ticket!, true);
+            var joined = await AssignSpareAsync(spare.Id, targetId);
             Log.Audit($"远端节点 {nodeId} 已迁移到远端集群 {target.Name}，节点编号 {joined}");
             return joined;
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException($"节点已退出原集群，但加入 {target.Name} 失败：{ex.Message}。可在该远端首页复制加密请求信息后手动添加");
+            throw new InvalidOperationException($"节点已退出原集群，但加入 {target.Name} 失败：{ex.Message}。节点已放入未分配节点，可稍后再加入集群");
         }
     }
 
-    /// <summary>All nodes leave and become unbound single remotes; the cluster and its mappings are deleted locally.</summary>
-    public async Task DeleteClusterAsync(string clusterId, bool forceLocal)
+    /// <summary>Adds an unassigned node to a cluster; <paramref name="ticketText"/> replaces a missing or expired ticket.</summary>
+    public async Task<string> AssignSpareAsync(string spareId, string clusterId, string? ticketText = null)
+    {
+        var spare = Get<SpareNode>("spare", spareId) ?? throw new ArgumentException("未分配节点不存在");
+        var ticket = string.IsNullOrWhiteSpace(ticketText) ? spare.Ticket : ticketText.Trim();
+        if (ticket.Length == 0) throw new ArgumentException($"节点 {spare.NodeId} 移出时不在线，请从该远端首页复制新的加密请求信息");
+        var joined = await AddNodeAsync(clusterId, ticket, true);
+        if (Get<SpareNode>("spare", spareId) != null) Change($"未分配节点 {spare.NodeId} 加入集群", e => e.Delete("spare", spareId));
+        return joined;
+    }
+
+    public void RemoveSpare(string spareId)
+    {
+        var spare = Get<SpareNode>("spare", spareId) ?? throw new ArgumentException("未分配节点不存在");
+        Change($"删除未分配节点 {spare.NodeId}", e => e.Delete("spare", spareId));
+    }
+
+    /// <summary>Only an empty cluster can be deleted; its mappings and settings go with it.</summary>
+    public void DeleteCluster(string clusterId)
     {
         var d = Get<RemoteDevice>("remote", clusterId) ?? throw new ArgumentException("远端集群不存在");
-        if (!forceLocal && d.Endpoints.Count > 0)
-        {
-            try { await Require(clusterId).CallAsync("cluster.dissolve", null, 20); }
-            catch (Exception ex) when (ex is IOException or TimeoutException)
-            {
-                // The remote reloads right after answering.
-            }
-        }
+        if (d.Endpoints.Count > 0) throw new ArgumentException($"远端集群 {d.Name} 还有 {d.Endpoints.Count} 个节点，请先移出或迁移全部节点再删除");
         Change($"删除远端集群 {d.Name}", e =>
         {
             e.Delete("remote", clusterId);

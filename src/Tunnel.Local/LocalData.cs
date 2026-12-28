@@ -62,6 +62,19 @@ public sealed class RemoteDevice
             : announced;
 }
 
+/// <summary>A remote node moved out of a cluster and not yet added to another one.</summary>
+public sealed class SpareNode
+{
+    public string Id { get; set; } = "";
+    public string NodeId { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string FromCluster { get; set; } = "";
+    public DateTimeOffset RemovedAt { get; set; }
+    /// <summary>Ticket for the identity the node prepared before leaving; empty when it was offline and its new identity is unknown.</summary>
+    public string Ticket { get; set; } = "";
+    public DateTimeOffset? ExpiresAt { get; set; }
+}
+
 public sealed class LocalMapping
 {
     public string RemoteId { get; set; } = "";
