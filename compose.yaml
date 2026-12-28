@@ -4,6 +4,7 @@ services:
       context: .
       args:
         APP: Tunnel.Remote
+        VERSION: ${FERRY_VERSION:-}
     network_mode: host
     restart: unless-stopped
     environment:
@@ -18,6 +19,7 @@ services:
       context: .
       args:
         APP: Tunnel.Local
+        VERSION: ${FERRY_VERSION:-}
     restart: unless-stopped
     ports:
       - "127.0.0.1:19100:19100"

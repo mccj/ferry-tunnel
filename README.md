@@ -31,35 +31,31 @@ flowchart LR
 
 ## 快速部署
 
-可以直接从 [Releases](https://github.com/mccj/ferry-tunnel/releases) 下载发布包，也可以从源码构建（需要 [.NET 11](https://dotnet.microsoft.com/download) SDK），或使用 [Docker](#docker-部署)。
-
-| 发布包 | 说明 |
-|---|---|
-| `ferry-remote-版本-linux-x64.zip` 等 | 自包含，无需安装 .NET，按服务器系统和架构选择 |
-| `ferry-remote-版本-portable.zip` | 框架依赖，体积小，需要安装 ASP.NET Core 11 运行时 |
-| `ferry-local-版本-*.zip` | 本地节点，同样分自包含和 portable |
-
-使用发布包时，把下文的 `dotnet publish ... -o 目录` 换成“解压到该目录”即可；自包含包用 `./Tunnel.Remote`（Windows 为 `Tunnel.Remote.exe`）启动。
+部署脚本从 [Releases](https://github.com/mccj/ferry-tunnel/releases) 下载对应系统和架构的编译好的发布包（自包含，无需安装 .NET），校验 SHA-256 后安装并注册为系统服务。再次运行同一条命令即可升级，`appsettings.json` 和 `data` 目录会保留。也可以使用 [Docker](#docker-部署)。
 
 ### 1. 部署公网远端
 
-在公网服务器上：
+Linux 服务器：
 
 ```bash
-git clone https://github.com/mccj/ferry-tunnel.git
-cd ferry-tunnel
-dotnet publish src/Tunnel.Remote -c Release -o /opt/ferry/remote
+curl -fsSL https://raw.githubusercontent.com/mccj/ferry-tunnel/main/scripts/install.sh | sudo bash -s -- remote --public-host 203.0.113.10
 ```
 
-编辑 `/opt/ferry/remote/appsettings.json`，把 `Remote:PublicHost` 改成服务器的公网 IP 或域名，然后启动：
+Windows 服务器（在“以管理员身份运行”的 PowerShell 中）：
 
-```bash
-cd /opt/ferry/remote && dotnet Tunnel.Remote.dll
+```powershell
+irm https://raw.githubusercontent.com/mccj/ferry-tunnel/main/scripts/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 remote -PublicHost 203.0.113.10
 ```
 
-控制台会输出**加密请求信息**（以 `NWT2.` 开头）。同样的内容也保存在 `data/ticket-v2.txt`，并显示在 `http://公网地址:19001/` 页面上。
+把 `203.0.113.10` 换成服务器的公网 IP 或域名；省略该参数时脚本自动探测公网 IP。
 
-防火墙需要放行：
+- Linux 安装到 `/opt/ferry/remote`，注册 systemd 服务 `ferry-remote`（以 `ferry` 用户运行，在线升级后由 systemd 重新拉起）。
+- Windows 安装到 `C:\ProgramData\ferry\remote`，注册开机自启的计划任务 `ferry-remote`，并添加防火墙规则。
+
+安装完成后脚本会输出**加密请求信息**（以 `NWT2.` 开头）。同样的内容也保存在安装目录的 `data/ticket-v2.txt`，并显示在 `http://公网地址:19001/` 页面上。
+
+防火墙（以及云服务器的安全组）需要放行：
 
 | 端口 | 用途 |
 |---|---|
@@ -71,14 +67,39 @@ cd /opt/ferry/remote && dotnet Tunnel.Remote.dll
 
 ### 2. 部署本地节点
 
-在能访问内网服务的机器上：
+在能访问内网服务的机器上。Linux / macOS：
 
 ```bash
-dotnet publish src/Tunnel.Local -c Release -o /opt/ferry/local
-cd /opt/ferry/local && dotnet Tunnel.Local.dll
+curl -fsSL https://raw.githubusercontent.com/mccj/ferry-tunnel/main/scripts/install.sh | sudo bash -s -- local
 ```
 
-打开 `http://127.0.0.1:19100`，使用启动日志中的**初始管理密码**登录。本地节点只需要能访问远端的 TCP 19001，不需要开放任何入站端口。
+Windows（在“以管理员身份运行”的 PowerShell 中）：
+
+```powershell
+irm https://raw.githubusercontent.com/mccj/ferry-tunnel/main/scripts/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 local
+```
+
+脚本会输出**初始管理密码**。打开 `http://127.0.0.1:19100` 登录。本地节点只需要能访问远端的 TCP 19001，不需要开放任何入站端口。管理台默认只允许本机访问，需要从其他机器访问时修改安装目录下 `appsettings.json` 的 `BindAddress`。macOS 上脚本只安装文件，按输出的命令启动。
+
+### 脚本选项与常用命令
+
+| Linux / macOS | Windows | 说明 |
+|---|---|---|
+| `--public-host <地址>` | `-PublicHost <地址>` | 远端的公网地址，只在首次安装时使用 |
+| `--version 2.0.0` | `-Version 2.0.0` | 安装指定版本，默认最新版本 |
+| `--prefix /opt/ferry` | `-Prefix C:\ProgramData\ferry` | 安装根目录 |
+| `--no-service` | `-NoService` | 只安装文件，不注册服务 |
+
+```bash
+systemctl status ferry-remote         # 查看状态（本地节点为 ferry-local）
+journalctl -u ferry-remote -f         # 查看日志
+sudo systemctl restart ferry-remote   # 重启
+```
+
+Windows 上用 `Start-ScheduledTask` / `Stop-ScheduledTask -TaskName ferry-remote` 启停，日志在安装目录的 `data\logs`。
+
+也可以手动从 Releases 下载解压：`ferry-远端或本地-版本-平台.zip` 为自包含包，直接运行 `Tunnel.Remote` / `Tunnel.Local`；`portable.zip` 为框架依赖包，需要 ASP.NET Core 11 运行时，用 `dotnet Tunnel.Remote.dll` 启动。
 
 ### 3. 添加远端并创建映射
 
@@ -93,7 +114,13 @@ cd /opt/ferry/local && dotnet Tunnel.Local.dll
 
 ## Docker 部署
 
+镜像构建时直接下载 Releases 中编译好的 portable 发布包，不编译源码，只需要 `compose.yaml` 和 `Dockerfile` 两个文件：
+
 ```bash
+mkdir ferry && cd ferry
+curl -fsSLO https://raw.githubusercontent.com/mccj/ferry-tunnel/main/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/mccj/ferry-tunnel/main/Dockerfile
+
 # 公网服务器：使用宿主机网络，以便按映射动态开放端口
 PUBLIC_HOST=203.0.113.10 docker compose up -d --build remote
 docker compose logs remote     # 查看加密请求信息
@@ -103,32 +130,7 @@ docker compose up -d --build local
 docker compose logs local      # 查看初始管理密码
 ```
 
-## 作为系统服务运行
-
-以 systemd 为例（远端，本地同理）：
-
-```ini
-# /etc/systemd/system/ferry-remote.service
-[Unit]
-Description=Ferry Remote
-After=network-online.target
-
-[Service]
-WorkingDirectory=/opt/ferry/remote
-ExecStart=/usr/bin/dotnet /opt/ferry/remote/Tunnel.Remote.dll
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=multi-user.target
-```
-
-使用 systemd 时，建议在远端 `appsettings.json` 中设置 `"UpgradeMode": "service"`，以便在线升级后由 systemd 重新拉起。
-
-```bash
-sudo systemctl enable --now ferry-remote
-journalctl -u ferry-remote -n 50   # 查看加密请求信息
-```
+默认使用最新版本，指定版本时加 `FERRY_VERSION=2.0.0`。升级到最新版本：`docker compose build --no-cache remote && docker compose up -d remote`。
 
 ## 文档
 
