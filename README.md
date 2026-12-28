@@ -146,4 +146,4 @@ dotnet test                              # 端到端集成测试
 
 ## 许可
 
-[Ferry 内网通道许可协议](LICENSE)：可免费使用、修改、分发（含商用），需保留版权与许可声明；**禁止将本项目的任何内容用于 AI 模型训练或构建训练数据集**。
+[MIT NON-AI License](LICENSE)（[NON-AI-MIT](https://github.com/non-ai-licenses/non-ai-licenses)）：可免费使用、修改、分发（含商用），需保留版权与许可声明；**禁止将本项目及其修改版用于训练或改进机器学习 / AI 算法，或放入任何 AI 训练数据集**。
