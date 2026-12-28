@@ -11,7 +11,7 @@ public sealed class MappingsController(LocalApiContext api) : LocalControllerBas
     {
         var ctx = HttpContext;
         var item = (await Body(ctx)).As<LocalMapping>();
-        if (rt.Get<RemoteDevice>("remote", item.RemoteId) == null) throw new ArgumentException("请选择远端设备");
+        if (rt.Get<RemoteDevice>("remote", item.RemoteId) == null) throw new ArgumentException("请选择远端集群");
         if (string.IsNullOrWhiteSpace(item.Mapping.Id)) item.Mapping.Id = C.Id(8);
         rt.Change($"保存映射 {item.Mapping.Name}", e => e.Put("mapping", item.Mapping.Id, item));
         return await PublishResult(item.RemoteId);

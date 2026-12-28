@@ -48,6 +48,10 @@ public sealed class RemoteDevice
     public string Name { get; set; } = "";
     public string IdentityKey { get; set; } = "";
     public string PairingToken { get; set; } = "";
+    /// <summary>Remote cluster identity and cluster secret, kept so the cluster can be restarted from no nodes; empty until fetched from older remotes.</summary>
+    public string PrivateKey { get; set; } = "";
+    public string ClusterSecret { get; set; } = "";
+    /// <summary>Remote nodes of the cluster; empty for a cluster that has no node yet.</summary>
     public List<EndpointInfo> Endpoints { get; set; } = [];
     /// <summary>Nodes whose control URL was set by hand; addresses announced by the remote must not replace it.</summary>
     public List<string> PinnedNodes { get; set; } = [];

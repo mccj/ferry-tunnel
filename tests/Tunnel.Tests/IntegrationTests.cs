@@ -455,6 +455,78 @@ public sealed class IntegrationTests : IAsyncLifetime
         Assert.Equal("failover", await TcpEcho(publicPort, "failover"));
     }
 
+    private static async Task<string> TcpEchoAt(string host, int port, string text)
+    {
+        using var c = new TcpClient();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await c.ConnectAsync(host, port, cts.Token);
+        var data = Encoding.UTF8.GetBytes(text);
+        await c.GetStream().WriteAsync(data, cts.Token);
+        var buf = new byte[data.Length];
+        await c.GetStream().ReadExactlyAsync(buf, cts.Token);
+        return Encoding.UTF8.GetString(buf);
+    }
+
+    private static async Task UntilAsync(Func<Task<bool>> condition, int seconds, string message)
+    {
+        var end = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < end)
+        {
+            try { if (await condition()) return; } catch { }
+            await Task.Delay(200);
+        }
+        throw new TimeoutException(message);
+    }
+
+    [Fact]
+    public async Task RemoteClustersCreatedEmptyAndNodesMoved()
+    {
+        var opts = new[] { RemoteOpt("n1"), RemoteOpt("n2"), RemoteOpt("n3") };
+        for (var i = 0; i < 3; i++)
+        {
+            opts[i].NodeId = "n" + (i + 1);
+            opts[i].BindAddress = opts[i].PublicHost = "127.0.0." + (i + 1);
+        }
+        var rs = new List<RemoteHost>();
+        foreach (var o in opts) rs.Add(await StartRemote(o));
+        var l = await StartLocal("l");
+        using var echo = new Echo();
+
+        // Empty clusters exist before any node; the first node gets the identity from the local console.
+        var a = l.Runtime.CreateCluster("A");
+        var b = l.Runtime.CreateCluster("B");
+        var port = Port();
+        await Save(l, a.DeviceId, Map("tcp", echo.TcpPort, port));
+        Assert.Equal("n1", await l.Runtime.AddNodeAsync(a.DeviceId, rs[0].Runtime.CreateTicket().Ticket));
+        await Until(() => rs[0].Runtime.DeviceId == a.DeviceId && l.Runtime.Connected(a.DeviceId).Count == 1, 30, "第一个节点未加入空集群");
+        await UntilAsync(async () => await TcpEchoAt(opts[0].PublicHost, port, "a1") == "a1", 30, "空集群中预先配置的映射未生效");
+
+        Assert.Equal("n2", await l.Runtime.AddNodeAsync(a.DeviceId, rs[1].Runtime.CreateTicket().Ticket));
+        await Until(() => l.Runtime.Connected(a.DeviceId).Count == 2, 30, "第二个节点未加入");
+
+        // Moving a node: it leaves A with a prepared identity and joins B, which has no node yet.
+        await l.Runtime.MoveNodeAsync(a.DeviceId, "n2", b.DeviceId);
+        await Until(() => rs[1].Runtime.DeviceId == b.DeviceId && l.Runtime.Connected(b.DeviceId).Count == 1, 30, "节点未迁移到空集群");
+        await Until(() => rs[0].Runtime.Consensus.Transport.Peers.Count == 0 && l.Runtime.Get<RemoteDevice>("remote", a.DeviceId)!.Endpoints.Count == 1, 30, "原集群未更新成员");
+        Assert.Empty(rs[1].Runtime.Consensus.State.Config.Mappings);
+
+        // Moving the last node empties A but keeps its mappings.
+        await l.Runtime.MoveNodeAsync(a.DeviceId, "n1", b.DeviceId);
+        await Until(() => rs[0].Runtime.DeviceId == b.DeviceId && l.Runtime.Connected(b.DeviceId).Count == 2, 30, "最后一个节点未迁移");
+        Assert.Empty(l.Runtime.Get<RemoteDevice>("remote", a.DeviceId)!.Endpoints);
+        Assert.Single(l.Runtime.List<LocalMapping>("mapping"), m => m.RemoteId == a.DeviceId);
+
+        // A remote added the old way hands over its identity, so its cluster can be refilled later.
+        var legacy = await Add(l, rs[2]);
+        await Until(() => l.Runtime.Get<RemoteDevice>("remote", legacy.DeviceId)!.PrivateKey.Length > 0, 30, "未取得旧集群的身份");
+
+        // Deleting B returns both nodes to unbound single remotes.
+        await l.Runtime.DeleteClusterAsync(b.DeviceId, false);
+        await Until(() => rs.Take(2).All(r => r.Runtime.DeviceId != b.DeviceId && r.Runtime.ClusterSecret == null &&
+            string.IsNullOrEmpty(r.Runtime.Consensus.State.OwnerClusterId)), 30, "删除集群后节点未恢复为单台远端");
+        Assert.Null(l.Runtime.Get<RemoteDevice>("remote", b.DeviceId));
+    }
+
     [Fact]
     public async Task RemoteClusterConsensusAndFailover()
     {

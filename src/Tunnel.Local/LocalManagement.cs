@@ -28,6 +28,7 @@ public sealed partial class LocalRuntime
                 r.Name,
                 r.Endpoints,
                 r.PinnedNodes,
+                hasIdentity = r.PrivateKey.Length > 0,
                 online = Connected(r.DeviceId).Count > 0,
                 publishError = PublishErrors.GetValueOrDefault(r.DeviceId),
                 settings = Mask(Get<RemoteSettings>("settings", r.DeviceId) ?? new RemoteSettings()),

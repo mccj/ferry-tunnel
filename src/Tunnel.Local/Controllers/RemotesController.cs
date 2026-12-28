@@ -15,12 +15,30 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         return Json(new { deviceId = d.DeviceId });
     }
 
+    [HttpPost("create")]
+    public async Task<IResult> Create()
+    {
+        var b = await Body(HttpContext);
+        var d = rt.CreateCluster(Str(b, "name"));
+        var ticket = Str(b, "ticket");
+        if (ticket.Length == 0) return Json(new { deviceId = d.DeviceId, message = $"已新建远端集群 {d.Name}" });
+        try
+        {
+            var nodeId = await rt.AddNodeAsync(d.DeviceId, ticket);
+            return Json(new { deviceId = d.DeviceId, message = $"已新建远端集群 {d.Name}，节点 {nodeId} 已加入" });
+        }
+        catch (Exception ex)
+        {
+            return Json(new { deviceId = d.DeviceId, message = $"已新建远端集群 {d.Name}，但添加节点失败：{ex.Message}" });
+        }
+    }
+
     [HttpPost("remove")]
     public async Task<IResult> Remove()
     {
         var ctx = HttpContext;
         var b = await Body(ctx);
-        await rt.ReleaseRemoteAsync(Str(b, "id"), Bool(b, "forceLocal"));
+        await rt.DeleteClusterAsync(Str(b, "id"), Bool(b, "forceLocal"));
         return Json(new { ok = true });
     }
 
@@ -30,9 +48,9 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         var ctx = HttpContext;
         var b = await Body(ctx);
         var id = Str(b, "id");
-        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端设备不存在");
+        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端集群不存在");
         d.Name = Str(b, "name", d.Name);
-        rt.Change($"修改远端设备 {d.Name}", e => e.Put("remote", id, d));
+        rt.Change($"修改远端集群 {d.Name}", e => e.Put("remote", id, d));
         return Json(new { ok = true });
     }
 
@@ -43,7 +61,7 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         var id = Str(b, "id");
         var nodeId = Str(b, "nodeId");
         var url = Str(b, "url").TrimEnd('/');
-        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端设备不存在");
+        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端集群不存在");
         if (nodeId.Length == 0) throw new ArgumentException("远端节点编号不能为空");
         var idx = d.Endpoints.FindIndex(e => e.NodeId == nodeId);
         var announced = rt.Discovered(id, nodeId);
@@ -63,7 +81,7 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         var ep = new EndpointInfo { NodeId = nodeId, Url = url, UdpHost = known?.UdpHost ?? "", UdpPort = known?.UdpPort ?? 0 };
         if (idx >= 0) d.Endpoints[idx] = ep;
         else d.Endpoints.Add(ep);
-        rt.Change($"修改远端设备 {d.Name} 节点 {nodeId} 的地址", e => e.Put("remote", id, d));
+        rt.Change($"修改远端集群 {d.Name} 节点 {nodeId} 的地址", e => e.Put("remote", id, d));
         return Json(new { ok = true });
     }
 
@@ -73,12 +91,12 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         var b = await Body(HttpContext);
         var id = Str(b, "id");
         var nodeId = Str(b, "nodeId");
-        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端设备不存在");
+        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端集群不存在");
         if (d.Endpoints.RemoveAll(e => e.NodeId == nodeId) == 0) throw new ArgumentException("远端节点不存在");
         if (d.Endpoints.Count == 0) throw new ArgumentException("至少需要保留一个远端地址");
         d.PinnedNodes.Remove(nodeId);
         rt.ClearDiscovered(id);
-        rt.Change($"移除远端设备 {d.Name} 节点 {nodeId}", e => e.Put("remote", id, d));
+        rt.Change($"移除远端集群 {d.Name} 节点 {nodeId}", e => e.Put("remote", id, d));
         return Json(new { ok = true });
     }
 
@@ -94,7 +112,7 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
     {
         var ctx = HttpContext;
         var b = await Body(ctx);
-        var old = rt.Get<RemoteSettings>("settings", id) ?? throw new ArgumentException("远端设备不存在");
+        var old = rt.Get<RemoteSettings>("settings", id) ?? throw new ArgumentException("远端集群不存在");
         var settings = b.GetProperty("settings").As<RemoteSettings>();
         settings.SystemInfoPasswordHash = old.SystemInfoPasswordHash;
         var password = Str(b, "systemInfoPassword");
@@ -111,9 +129,8 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
     public async Task<IResult> MemberAdd(string id)
     {
         var b = await Body(HttpContext);
-        var r = await rt.Require(id).CallAsync("cluster.add", new { ticket = Str(b, "ticket") }, 90);
-        var nodeId = r.GetProperty("nodeId").GetString();
-        rt.Log.Audit($"远端设备 {id} 添加了集群节点 {nodeId}");
+        var nodeId = await rt.AddNodeAsync(id, Str(b, "ticket"));
+        rt.Log.Audit($"远端集群 {id} 添加了节点 {nodeId}");
         return Json(new { ok = true, message = $"节点 {nodeId} 已加入远端集群" });
     }
 
@@ -122,9 +139,18 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
     {
         var b = await Body(HttpContext);
         var nodeId = Str(b, "nodeId");
-        await rt.Require(id).CallAsync("cluster.remove", new { nodeId }, 30);
-        rt.Log.Audit($"远端设备 {id} 移出了集群节点 {nodeId}");
+        await rt.RemoveNodeAsync(id, nodeId);
         return Json(new { ok = true, message = $"节点 {nodeId} 已移出远端集群" });
+    }
+
+    [HttpPost("{id}/members/move")]
+    public async Task<IResult> MemberMove(string id)
+    {
+        var b = await Body(HttpContext);
+        var target = Str(b, "target");
+        var nodeId = await rt.MoveNodeAsync(id, Str(b, "nodeId"), target);
+        var name = rt.Get<RemoteDevice>("remote", target)?.Name ?? target;
+        return Json(new { ok = true, message = $"节点已迁移到 {name}，节点编号 {nodeId}" });
     }
 
     [HttpGet("{id}/upgrade")]

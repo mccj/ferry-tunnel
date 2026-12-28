@@ -280,7 +280,7 @@ public sealed partial class LocalRuntime
     /// <param name="fallbackPlatform">Package platform for nodes too old to report their own.</param>
     public UpgradeJob StartUpgrade(string remoteId, string? nodeId, string version, string? fallbackPlatform)
     {
-        var device = Get<RemoteDevice>("remote", remoteId) ?? throw new ArgumentException("远端设备不存在");
+        var device = Get<RemoteDevice>("remote", remoteId) ?? throw new ArgumentException("远端集群不存在");
         if (string.IsNullOrWhiteSpace(version)) throw new ArgumentException("请指定要升级的版本");
         if (_upgradeJobs.TryGetValue(remoteId, out var running) && running.Running) throw new InvalidOperationException("该远端正在升级");
 

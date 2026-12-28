@@ -863,7 +863,7 @@ public sealed partial class LocalRuntime
         lock (_gate)
         {
             if (_state.Records.Values.Any(r => r.Kind == "remote" && !r.Deleted))
-                throw new InvalidOperationException("当前节点已添加远端设备，请先移除后再加入其他集群");
+                throw new InvalidOperationException("当前节点已添加远端集群，请先移除后再加入其他集群");
             _state.ClusterId = inv.ClusterId;
             _state.ClusterName = inv.ClusterName;
             _state.ClusterSecret = inv.ClusterSecret;

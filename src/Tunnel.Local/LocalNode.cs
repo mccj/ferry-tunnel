@@ -245,7 +245,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
         if (ticket.Protocol != C.Protocol) throw new ArgumentException("远端协议版本不兼容");
         if (ticket.Endpoints.Count == 0) throw new ArgumentException("加密请求信息不包含远端地址");
         var existing = Get<RemoteDevice>("remote", ticket.DeviceId);
-        if (existing != null) throw new ArgumentException("此远端设备已经添加");
+        if (existing != null) throw new ArgumentException("此远端集群已经添加");
 
         var device = new RemoteDevice
         {
@@ -264,7 +264,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
             {
                 mux = await ConnectAsync(device, ep, true, _cts.Token);
                 var config = await mux.CallAsync<RemoteConfig>("config.get");
-                Change($"添加远端设备 {device.Name}", e =>
+                Change($"添加远端集群 {device.Name}", e =>
                 {
                     e.Put("remote", device.DeviceId, device);
                     e.Put("settings", device.DeviceId, config.Settings);
@@ -289,7 +289,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
                 mux?.Dispose();
             }
         }
-        throw new InvalidOperationException("无法连接远端设备：" + (last?.Message ?? "未知错误"));
+        throw new InvalidOperationException("无法连接远端集群：" + (last?.Message ?? "未知错误"));
     }
 
     private async Task<Mux> ConnectAsync(RemoteDevice device, EndpointInfo ep, bool claim, CancellationToken ct)
@@ -363,10 +363,10 @@ public sealed partial class LocalRuntime : IAsyncDisposable
         device.Endpoints = merged;
         try
         {
-            Change($"远端设备 {device.Name} 地址已更新", e => e.Put("remote", remoteId, device));
-            Log.Info("连接", $"远端设备 {device.Name} 地址已更新为 {string.Join("、", merged.Select(e => e.Url))}");
+            Change($"远端集群 {device.Name} 地址已更新", e => e.Put("remote", remoteId, device));
+            Log.Info("连接", $"远端集群 {device.Name} 地址已更新为 {string.Join("、", merged.Select(e => e.Url))}");
         }
-        catch (Exception ex) { Log.Warn("连接", $"保存远端设备 {device.Name} 的新地址失败：{ex.Message}"); }
+        catch (Exception ex) { Log.Warn("连接", $"保存远端集群 {device.Name} 的新地址失败：{ex.Message}"); }
     }
 
     private async Task MainLoop()
@@ -445,6 +445,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
                 link.Error = "";
                 failures = 0;
                 Log.Info("连接", $"已连接远端 {device.Name} / {link.Endpoint.NodeId}");
+                await FetchIdentityAsync(device.DeviceId, mux);
                 await SendHealth(mux);
                 await PublishAllAsync(true);
 
@@ -484,7 +485,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
             .OrderBy(l => l.Endpoint.NodeId).Select(l => l.Mux!).ToList();
 
     public Mux Require(string remoteId) =>
-        Connected(remoteId).FirstOrDefault() ?? throw new InvalidOperationException("远端设备当前不在线");
+        Connected(remoteId).FirstOrDefault() ?? throw new InvalidOperationException("远端集群当前不在线");
 
     public async Task PublishAllAsync(bool force)
     {
@@ -551,7 +552,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
 
     public async Task ReleaseRemoteAsync(string remoteId, bool forceLocal)
     {
-        var device = Get<RemoteDevice>("remote", remoteId) ?? throw new ArgumentException("远端设备不存在");
+        var device = Get<RemoteDevice>("remote", remoteId) ?? throw new ArgumentException("远端集群不存在");
         if (!forceLocal)
         {
             var mux = Require(remoteId);
@@ -590,7 +591,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
             if (!confirmed) throw new InvalidOperationException("无法确认远端已解除绑定，请重试" + (probeError == null ? "" : "：" + probeError));
         }
 
-        Change($"移除远端设备 {device.Name}", e =>
+        Change($"移除远端集群 {device.Name}", e =>
         {
             e.Delete("remote", remoteId);
             e.Delete("settings", remoteId);

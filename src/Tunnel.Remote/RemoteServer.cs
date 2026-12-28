@@ -108,12 +108,19 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
 
         var statePath = Path.Combine(DataDir, "remote-v2.json");
         var cluster = File.Exists(ClusterPath) ? Store.Load<RemoteClusterFile>(ClusterPath) : null;
+        string? pairing = null;
         if (cluster is { Leave: true })
         {
             foreach (var f in new[] { IdentityPath, statePath, ClusterPath, Path.Combine(DataDir, "ticket-v2.txt") })
                 try { File.Delete(f); } catch { }
+            // A prepared identity lets the local console move this node into another cluster without copying a new ticket.
+            if (cluster.Next != null)
+            {
+                Store.Save(IdentityPath, cluster.Next);
+                pairing = cluster.NextPairingToken;
+            }
             cluster = null;
-            Log.Warn("集群", "本节点已被移出远端集群，已清除集群身份和状态，恢复为未绑定的单台远端");
+            Log.Warn("集群", "本节点已退出远端集群，已清除集群身份和状态，恢复为未绑定的单台远端");
         }
 
         // Clusters formed with ClusterSecret/Peers in appsettings.json (before membership was managed from the console) migrate once.
@@ -167,7 +174,10 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
         if (cluster is { ResetState: true })
         {
             try { File.Delete(statePath); } catch { }
+            // The first node of an empty cluster starts with the cluster's pairing token so the local console can claim it.
+            if (!string.IsNullOrEmpty(cluster.InitialPairingToken)) pairing = cluster.InitialPairingToken;
             cluster.ResetState = false;
+            cluster.InitialPairingToken = "";
             Store.Save(ClusterPath, cluster);
         }
         _cluster = cluster;
@@ -175,7 +185,7 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
 
         var initial = new RemoteData
         {
-            PairingToken = clustered ? Convert.ToHexString(C.Key(options.ClusterSecret, "initial-pairing")) : C.Id(32),
+            PairingToken = pairing ?? (clustered ? Convert.ToHexString(C.Key(options.ClusterSecret, "initial-pairing")) : C.Id(32)),
             PairingExpiresAt = clustered ? DateTimeOffset.MaxValue : DateTimeOffset.UtcNow.AddDays(7),
             Config = new RemoteConfig
             {
@@ -555,6 +565,19 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
             case "cluster.remove":
                 await RemoveMemberAsync(data.GetProperty("nodeId").GetString() ?? "");
                 return true;
+            case "cluster.identity":
+                return ExportIdentity();
+            case "cluster.leave":
+            {
+                // Without "leave" only the next identity is prepared; with it a sole member leaves right away.
+                var ticket = PrepareLeave();
+                if (data.TryGetProperty("leave", out var leave) && leave.GetBoolean()) LeaveAlone();
+                return new { ticket, nodeId = NodeId };
+            }
+            case "cluster.dissolve":
+                await DissolveAsync();
+                Log.Audit("本地集群删除了远端集群，全部节点恢复为未绑定的单台远端");
+                return true;
             case "upgrade.status":
                 return Upgrades.Status();
             case "upgrade.begin":
@@ -698,7 +721,7 @@ public sealed partial class RemoteRuntime : IAsyncDisposable
                 Reconcile();
 
                 var available = Consensus.Available;
-                if (!available && wasAvailable)
+                if (!available && wasAvailable && !Leaving)
                 {
                     Log.Warn("集群", "远端集群失去多数节点，暂停转发以避免状态不一致");
                     foreach (var c in Connections.Values) try { c.Cts.Cancel(); } catch { }

@@ -16,8 +16,13 @@ public sealed class RemoteClusterFile
     public bool Joining { get; set; }
     /// <summary>Drop the standalone state on the next start (just joined).</summary>
     public bool ResetState { get; set; }
+    /// <summary>Pairing token for the fresh state of the first node of an empty cluster.</summary>
+    public string InitialPairingToken { get; set; } = "";
     /// <summary>Drop identity, state and this file on the next start (removed from the cluster).</summary>
     public bool Leave { get; set; }
+    /// <summary>Identity and pairing token to use after leaving; announced in advance so the node can be moved to another cluster.</summary>
+    public RemoteIdentityFile? Next { get; set; }
+    public string NextPairingToken { get; set; } = "";
 }
 
 /// <summary>
@@ -30,7 +35,10 @@ public sealed class ClusterJoinRequest
     public string PrivateKey { get; set; } = "";
     public string NodeId { get; set; } = "";
     public string Secret { get; set; } = "";
+    /// <summary>Current members; empty when this remote becomes the first node of an empty cluster.</summary>
     public Dictionary<string, string> Members { get; set; } = [];
+    /// <summary>For the first node: pairing token the local console then uses to claim the cluster.</summary>
+    public string StatePairingToken { get; set; } = "";
 }
 
 public sealed class ClusterJoinResult
@@ -53,7 +61,8 @@ public sealed partial class RemoteRuntime
     /// <summary>Raised when identity and state must be reloaded from disk after joining or leaving a cluster.</summary>
     public event Action? RestartRequested;
 
-    public string? ClusterSecret { get { lock (_clusterGate) return _cluster?.Secret; } }
+    public string? ClusterSecret { get { lock (_clusterGate) return _cluster is { Secret.Length: > 0 } c ? c.Secret : null; } }
+    private bool Leaving { get { lock (_clusterGate) return _cluster?.Leave == true; } }
 
     private Dictionary<string, string> PeersOf(Dictionary<string, string>? members) =>
         members?.Where(m => m.Key != NodeId).ToDictionary(m => m.Key, m => m.Value) ?? [];
@@ -106,17 +115,71 @@ public sealed partial class RemoteRuntime
         if (dirty) SaveCluster();
     }
 
-    private void Leave()
+    private void Leave(int delayMs = 3000)
     {
         lock (_clusterGate)
         {
-            if (_cluster == null || _cluster.Leave) return;
+            _cluster ??= new RemoteClusterFile();
+            if (_cluster.Leave) return;
             _cluster.Leave = true;
         }
         SaveCluster();
-        Log.Warn("集群", "本节点已被移出远端集群，即将清除集群身份并重启");
+        Log.Warn("集群", "本节点即将退出远端集群，清除集群身份并重新加载");
         // A removed leader keeps sending heartbeats for a moment so the others learn the commit.
-        Restart(3000);
+        Restart(delayMs);
+    }
+
+    /// <summary>
+    /// Fixes the identity this node will use after leaving and returns its ticket, so the owner can add it to another cluster right away.
+    /// </summary>
+    public string PrepareLeave()
+    {
+        EnsureCluster();
+        RemoteIdentityFile next;
+        string token;
+        lock (_clusterGate)
+        {
+            if (_cluster!.Next == null)
+            {
+                _cluster.Next = new RemoteIdentityFile { DeviceId = C.Id(12), PrivateKey = Identity.Generate(), NodeId = NodeId };
+                _cluster.NextPairingToken = C.Id(32);
+                Store.Save(ClusterPath, _cluster);
+            }
+            next = _cluster.Next;
+            token = _cluster.NextPairingToken;
+        }
+        using var id = new Identity(next.PrivateKey);
+        var ep = SelfEndpoint();
+        return new Ticket
+        {
+            DeviceId = next.DeviceId,
+            Name = Options.PublicHost,
+            IdentityKey = id.PublicKey,
+            PairingToken = token,
+            Endpoints = [ep],
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(7)
+        }.Encrypt();
+    }
+
+    /// <summary>Leaves when this node is the cluster's only member; with other members the owner removes it through the cluster instead.</summary>
+    public void LeaveAlone()
+    {
+        if (Consensus.Transport.Peers.Count > 0) throw new InvalidOperationException("该节点还有其他集群成员，请通过移出集群操作");
+        Leave(1000);
+    }
+
+    /// <summary>Every member leaves and becomes an unbound standalone remote.</summary>
+    public async Task DissolveAsync()
+    {
+        foreach (var url in Consensus.Transport.Peers.Values) await TellLeaveAsync(url);
+        Leave(1000);
+    }
+
+    /// <summary>The owner keeps the cluster identity so it can restart the cluster from an empty state.</summary>
+    public object ExportIdentity()
+    {
+        var cluster = EnsureCluster();
+        return new { deviceId = DeviceId, privateKey = _privateKey, secret = cluster.Secret };
     }
 
     /// <summary>
@@ -155,7 +218,7 @@ public sealed partial class RemoteRuntime
     {
         lock (_clusterGate)
         {
-            if (_cluster != null) return _cluster;
+            if (_cluster is { Secret.Length: > 0 }) return _cluster;
             var url = SelfEndpoint().Url;
             _cluster = new RemoteClusterFile { Secret = C.Id(32), Members = new() { [NodeId] = url }, SelfUrl = url };
             Store.Save(ClusterPath, _cluster);
@@ -286,17 +349,27 @@ public sealed partial class RemoteRuntime
             throw new InvalidOperationException("该远端已被本地集群绑定，请先在该远端以 --reset-binding 启动解除绑定");
         if (!C.Eq(s.PairingToken, req.PairingToken) || DateTimeOffset.UtcNow > s.PairingExpiresAt)
             throw new InvalidOperationException("配对信息已失效，请从新远端获取新的加密请求信息");
-        if (string.IsNullOrWhiteSpace(req.NodeId) || string.IsNullOrWhiteSpace(req.DeviceId) || req.Secret.Length < 16 || req.Members.Count == 0)
+        var first = req.Members.Count == 0;
+        if (string.IsNullOrWhiteSpace(req.NodeId) || string.IsNullOrWhiteSpace(req.DeviceId) || req.Secret.Length < 16 ||
+            (first && req.StatePairingToken.Length < 16))
             throw new InvalidOperationException("加入请求不完整");
         using (new Identity(req.PrivateKey)) { }
 
         lock (_clusterGate)
         {
-            if (_cluster != null || _restarting != 0) throw new InvalidOperationException("该远端已属于远端集群");
+            if (_cluster is { Secret.Length: > 0 } || _restarting != 0) throw new InvalidOperationException("该远端已属于远端集群");
             var url = SelfEndpoint().Url;
             Store.Save(IdentityPath, new RemoteIdentityFile { DeviceId = req.DeviceId, PrivateKey = req.PrivateKey, NodeId = req.NodeId });
             var members = new Dictionary<string, string>(req.Members) { [req.NodeId] = url };
-            Store.Save(ClusterPath, new RemoteClusterFile { Secret = req.Secret, Members = members, SelfUrl = url, Joining = true, ResetState = true });
+            Store.Save(ClusterPath, new RemoteClusterFile
+            {
+                Secret = req.Secret,
+                Members = members,
+                SelfUrl = url,
+                Joining = !first,
+                ResetState = true,
+                InitialPairingToken = first ? req.StatePairingToken : ""
+            });
             Log.Audit($"已加入远端集群（设备 {req.DeviceId}），节点编号 {req.NodeId}，正在以集群身份重启");
             Restart(500);
             return new ClusterJoinResult { NodeId = req.NodeId, Url = url };
