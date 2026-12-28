@@ -25,5 +25,7 @@ ARG APP=Tunnel.Remote
 WORKDIR /app
 COPY --from=fetch /out ./
 ENV APP_NAME=${APP}
+# 端口由程序配置决定，去掉基础镜像默认的 8080
+ENV ASPNETCORE_HTTP_PORTS=
 RUN mkdir -p /data
 ENTRYPOINT ["sh", "-c", "exec dotnet /app/$APP_NAME.dll"]
