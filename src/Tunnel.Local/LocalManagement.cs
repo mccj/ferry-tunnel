@@ -7,6 +7,9 @@ public sealed partial class LocalRuntime
 {
     public void ClearDiscovered(string id) => _discovered.TryRemove(id, out _);
 
+    public EndpointInfo? Discovered(string id, string nodeId) =>
+        _discovered.TryGetValue(id, out var list) ? list.FirstOrDefault(e => e.NodeId == nodeId) : null;
+
     public Mux? LinkFor(string remoteId, string remoteNode) =>
         _links.TryGetValue(remoteId + "/" + remoteNode, out var l) && l.Mux is { IsClosed: false } ? l.Mux : null;
 
@@ -24,6 +27,7 @@ public sealed partial class LocalRuntime
                 r.DeviceId,
                 r.Name,
                 r.Endpoints,
+                r.PinnedNodes,
                 online = Connected(r.DeviceId).Count > 0,
                 publishError = PublishErrors.GetValueOrDefault(r.DeviceId),
                 settings = Mask(Get<RemoteSettings>("settings", r.DeviceId) ?? new RemoteSettings()),

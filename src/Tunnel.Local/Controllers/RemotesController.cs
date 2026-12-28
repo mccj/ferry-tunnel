@@ -31,21 +31,54 @@ public sealed class RemotesController(LocalApiContext api) : LocalControllerBase
         var b = await Body(ctx);
         var id = Str(b, "id");
         var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端设备不存在");
-        if (b.TryGetProperty("name", out _)) d.Name = Str(b, "name", d.Name);
-        if (b.TryGetProperty("endpoints", out var eps))
-        {
-            var list = eps.As<List<EndpointInfo>>() ?? [];
-            if (list.Count == 0) throw new ArgumentException("至少需要一个远端地址");
-            foreach (var ep in list)
-            {
-                if (!Uri.TryCreate(ep.Url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https"))
-                    throw new ArgumentException("远端地址必须是 HTTP 或 HTTPS 地址");
-                if (string.IsNullOrWhiteSpace(ep.NodeId)) throw new ArgumentException("远端节点编号不能为空");
-            }
-            d.Endpoints = list;
-            rt.ClearDiscovered(id);
-        }
+        d.Name = Str(b, "name", d.Name);
         rt.Change($"修改远端设备 {d.Name}", e => e.Put("remote", id, d));
+        return Json(new { ok = true });
+    }
+
+    [HttpPost("node")]
+    public async Task<IResult> Node()
+    {
+        var b = await Body(HttpContext);
+        var id = Str(b, "id");
+        var nodeId = Str(b, "nodeId");
+        var url = Str(b, "url").TrimEnd('/');
+        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端设备不存在");
+        if (nodeId.Length == 0) throw new ArgumentException("远端节点编号不能为空");
+        var idx = d.Endpoints.FindIndex(e => e.NodeId == nodeId);
+        var announced = rt.Discovered(id, nodeId);
+        var known = announced ?? (idx >= 0 ? d.Endpoints[idx] : null);
+        d.PinnedNodes.Remove(nodeId);
+        if (url.Length == 0)
+        {
+            if (announced == null) throw new ArgumentException("远端尚未公布该节点的地址，请填写控制地址");
+            url = announced.Url;
+        }
+        else
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https"))
+                throw new ArgumentException("控制地址必须是 HTTP 或 HTTPS 地址");
+            if (url != announced?.Url) d.PinnedNodes.Add(nodeId);
+        }
+        var ep = new EndpointInfo { NodeId = nodeId, Url = url, UdpHost = known?.UdpHost ?? "", UdpPort = known?.UdpPort ?? 0 };
+        if (idx >= 0) d.Endpoints[idx] = ep;
+        else d.Endpoints.Add(ep);
+        rt.Change($"修改远端设备 {d.Name} 节点 {nodeId} 的地址", e => e.Put("remote", id, d));
+        return Json(new { ok = true });
+    }
+
+    [HttpPost("node/remove")]
+    public async Task<IResult> NodeRemove()
+    {
+        var b = await Body(HttpContext);
+        var id = Str(b, "id");
+        var nodeId = Str(b, "nodeId");
+        var d = rt.Get<RemoteDevice>("remote", id) ?? throw new ArgumentException("远端设备不存在");
+        if (d.Endpoints.RemoveAll(e => e.NodeId == nodeId) == 0) throw new ArgumentException("远端节点不存在");
+        if (d.Endpoints.Count == 0) throw new ArgumentException("至少需要保留一个远端地址");
+        d.PinnedNodes.Remove(nodeId);
+        rt.ClearDiscovered(id);
+        rt.Change($"移除远端设备 {d.Name} 节点 {nodeId}", e => e.Put("remote", id, d));
         return Json(new { ok = true });
     }
 

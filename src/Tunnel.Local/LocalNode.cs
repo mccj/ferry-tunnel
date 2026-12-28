@@ -358,7 +358,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
         {
             var idx = merged.FindIndex(e => e.NodeId == ep.NodeId);
             if (idx < 0) merged.Add(ep);
-            else merged[idx] = ep;
+            else merged[idx] = device.Merge(merged[idx], ep);
         }
         if (merged.Count == device.Endpoints.Count &&
             merged.Zip(device.Endpoints).All(p => p.First.Url == p.Second.Url && p.First.UdpHost == p.Second.UdpHost && p.First.UdpPort == p.Second.UdpPort))
@@ -389,7 +389,7 @@ public sealed partial class LocalRuntime : IAsyncDisposable
                         {
                             var idx = endpoints.FindIndex(e => e.NodeId == d.NodeId);
                             if (idx < 0) endpoints.Add(d);
-                            else endpoints[idx] = d;
+                            else endpoints[idx] = r.Merge(endpoints[idx], d);
                         }
                     }
                     foreach (var ep in endpoints)

@@ -49,6 +49,13 @@ public sealed class RemoteDevice
     public string IdentityKey { get; set; } = "";
     public string PairingToken { get; set; } = "";
     public List<EndpointInfo> Endpoints { get; set; } = [];
+    /// <summary>Nodes whose control URL was set by hand; addresses announced by the remote must not replace it.</summary>
+    public List<string> PinnedNodes { get; set; } = [];
+
+    public EndpointInfo Merge(EndpointInfo current, EndpointInfo announced) =>
+        PinnedNodes.Contains(announced.NodeId)
+            ? new EndpointInfo { NodeId = announced.NodeId, Url = current.Url, UdpHost = announced.UdpHost, UdpPort = announced.UdpPort }
+            : announced;
 }
 
 public sealed class LocalMapping

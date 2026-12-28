@@ -246,14 +246,55 @@ function topology(){
  const locals=[{id:selfId,name:state.node.nodeName,self:true,online:true},
    ...state.peers.map(p=>({id:p.nodeId,name:p.name,peer:p,online:p.path!=='offline'||!!remoteLocals[p.nodeId]}))];
 
+ // Internal services: mapping backends and shared private services
+ const active={};
+ for(const s of Object.values(remoteStatus))for(const n of s?.nodes||[])for(const c of n.connections||[]){
+   const k=c.mappingId+'|'+c.localNode;active[k]=(active[k]||0)+1;
+ }
+ const loopback=h=>/^(localhost|127\.|::1$|\[::1\]$)/i.test(h);
+ const svcMap=new Map();
+ const svcOf=(node,host,port)=>{
+   const key=(node&&loopback(host)?node+'|':'')+host+':'+port;
+   if(!svcMap.has(key))svcMap.set(key,{key,host,port,node:node&&loopback(host)?node:'',names:[],items:[],from:new Set(),auto:false,mappings:[],states:[]});
+   return svcMap.get(key);
+ };
+ for(const {remoteId,mapping:m} of state.mappings){
+   const h=state.health[m.id];
+   m.backends.forEach((b,i)=>{
+     const s=svcOf(m.targetNode,b.host,b.port);
+     s.names.push(m.name);
+     s.items.push(`映射 ${m.name}（${typeNames[m.type]||m.type} · ${remoteName(remoteId)}${m.enabled?'':' · 已停用'}）`);
+     if(m.enabled){m.targetNode?s.from.add(m.targetNode):s.auto=true;s.mappings.push(m.id)}
+     s.states.push(!m.enabled?'off':!m.healthCheck||!h||i>=h.length?'unknown':h[i]?'ok':'bad');
+   });
+ }
+ for(const p of state.services){
+   const s=svcOf(p.nodeId,p.host,p.port);
+   s.names.push(p.name);
+   s.items.push(`私有服务 ${p.name}（${p.protocol.toUpperCase()} · 所在节点 ${nodeName(p.nodeId)}${p.enabled?'':' · 已停用'}）`);
+   if(p.enabled)s.from.add(p.nodeId);
+   s.states.push(p.enabled?'unknown':'off');
+ }
+ const svcs=[...svcMap.values()];
+ for(const s of svcs){
+   const on=s.states.filter(x=>x!=='off');
+   s.off=!on.length;
+   s.color=s.off?topoColors.idle:on.includes('bad')?(on.includes('ok')?'#d97706':topoColors.bad):on.every(x=>x==='ok')?topoColors.ok:'#64748b';
+   s.health=s.off?'已停用':on.includes('bad')?(on.includes('ok')?'部分映射检查失败':'健康检查失败'):on.every(x=>x==='ok')?'健康检查正常':'未启用健康检查';
+ }
+
  const groupW=g=>Math.max(g.nodes.length,1)*(W+GX)-GX+PAD*2;
  const groupH=HEAD+H+PAD*2;
  const remoteRow=groups.reduce((a,g)=>a+groupW(g),0)+Math.max(groups.length-1,0)*GAP;
  const localW=locals.length*(W+GX)-GX+PAD*2;
- const width=Math.max(remoteRow,localW,560)+40;
+ const svcCols=Math.min(svcs.length,Math.max(4,locals.length));
+ const svcRows=svcCols?Math.ceil(svcs.length/svcCols):0;
+ const svcW=svcCols*(W+GX)-GX+PAD*2,svcH=HEAD+PAD*2+svcRows*H+Math.max(svcRows-1,0)*GX;
+ const width=Math.max(remoteRow,localW,svcs.length?svcW:0,560)+40;
  const netY=16,netH=40,remoteY=groups.length?netY+netH+60:netY,localY=groups.length?remoteY+groupH+120:netY;
  const arcSpace=locals.length>1?40+locals.length*14:16;
- const height=localY+groupH+arcSpace;
+ const svcY=localY+groupH+arcSpace+60;
+ const height=svcs.length?svcY+svcH+16:localY+groupH+arcSpace;
  const pos={};
  const parts={groups:[],edges:[],nodes:[],labels:[]};
 
@@ -304,6 +345,29 @@ function topology(){
    nodeBox('l:'+l.id,lx+PAD+i*(W+GX),localY+HEAD+PAD,l.name,sub,l.self?'#0f766e':l.online?topoColors.ok:topoColors.bad,tip,l.self);
  });
 
+ // Internal services and which local nodes forward to them
+ if(svcs.length){
+   const sx=(width-svcW)/2;
+   parts.groups.push(`<rect x="${sx}" y="${svcY}" width="${svcW}" height="${svcH}" rx="12" fill="#fffbeb" stroke="#fde68a"/>
+   <text x="${sx+PAD}" y="${svcY+20}" font-size="13" font-weight="600" fill="#78350f">内网服务</text>
+   <text x="${sx+svcW-PAD}" y="${svcY+20}" font-size="11" fill="#64748b" text-anchor="end">实际转发目标 · ${svcs.length} 个</text>`);
+   svcs.forEach((s,i)=>{
+     const x=sx+PAD+(i%svcCols)*(W+GX),y=svcY+HEAD+PAD+Math.floor(i/svcCols)*(H+GX);
+     const addr=(s.node?nodeName(s.node)+' 的 ':'')+s.host+':'+s.port;
+     const title=s.names[0]+(s.names.length>1?` 等 ${s.names.length} 个`:'');
+     const sources=s.auto?locals.filter(l=>l.online).map(l=>l.id):[...s.from];
+     const tip=[`内网服务 ${addr}`,s.health,...s.items,
+       sources.length?'转发节点：'+sources.map(nodeName).join('、')+(s.auto?'（自动选择健康节点）':''):''].filter(Boolean).join('\n');
+     nodeBox('s:'+s.key,x,y,title,addr,s.color,tip,false);
+     for(const id of new Set([...sources,...s.from])){
+       const lp=pos['l:'+id];if(!lp)continue;
+       const conns=s.mappings.reduce((a,mid)=>a+(active[mid+'|'+id]||0),0);
+       parts.edges.push(curve(lp.x+W/2,lp.y+H,x+W/2,y,s.color,conns?'':'4 3',conns?2.2:1.2));
+       if(conns)parts.labels.push({x:(lp.x+x)/2+W/2,y:(lp.y+H+y)/2,text:conns+' 连接',color:s.color});
+     }
+   });
+ }
+
  // Control connections: local node -> remote node
  for(const g of groups)for(const n of g.nodes){
    const rp=pos['r:'+g.r.deviceId+'/'+n.id];
@@ -349,8 +413,9 @@ function topology(){
  <div class="legend" style="margin-top:12px">
  <span>${line(topoColors.ok)}本节点 / 其他本地节点到远端的控制连接（标注延迟）</span><span>${line(topoColors.bad,'5 4')}未连接</span>
  <span>${line(topoColors.lan)}局域网直连</span><span>${line(topoColors.p2p)}P2P 直连</span><span>${line(topoColors.relay,'2 4')}远端中转</span>
- <span><svg width="12" height="12"><rect x="1" y="1" width="10" height="10" rx="2" fill="#fff" stroke="#1d4ed8" stroke-width="2.5"/></svg>远端主节点</span></div>
- <p class="muted" style="margin-bottom:0">本地节点之间的通信路径以当前节点的视角显示；其他本地节点到远端的连接来自远端上报，鼠标悬停节点可查看详情。</p></div>`;
+ <span><svg width="12" height="12"><rect x="1" y="1" width="10" height="10" rx="2" fill="#fff" stroke="#1d4ed8" stroke-width="2.5"/></svg>远端主节点</span>
+ <span>${line('#64748b','4 3')}本地节点到内网服务的转发（实线并标注连接数表示有活动连接）</span></div>
+ <p class="muted" style="margin-bottom:0">本地节点之间的通信路径以当前节点的视角显示；其他本地节点到远端的连接来自远端上报。内网服务边框颜色表示当前节点的健康检查结果：绿色正常、红色失败、橙色部分失败、深灰未启用检查、浅灰已停用。鼠标悬停节点可查看详情。</p></div>`;
  return html;
 }
 
@@ -365,11 +430,11 @@ function remotes(){
    const ids=[...new Set([...r.links.map(l=>l.nodeId),...(s?.nodes||[]).map(n=>n.nodeId)])].sort();
    html+=table(['远端节点','地址','连接','延迟','服务器','系统','版本','集群角色','资源','操作'],ids.map(id=>{
      const l=r.links.find(x=>x.nodeId===id),n=s?.nodes?.find(x=>x.nodeId===id),ep=r.endpoints.find(e=>e.nodeId===id);
-     const ops=edit(ep?'编辑':'固定地址',`editNode:${r.deviceId}:${id}`)+(ep&&r.endpoints.length>1?edit('移除',`removeNode:${r.deviceId}:${id}`,'small danger'):'');
+     const ops=edit('编辑',`editNode:${r.deviceId}:${id}`)+(ep&&r.endpoints.length>1?edit('移除',`removeNode:${r.deviceId}:${id}`,'small danger'):'');
      const conn=l?(l.online?badge('已连接','ok'):badge('未连接','bad')+(l.error?`<div class="muted">${esc(l.error)}</div>`:'')):'-';
      const info=!n?['-','-','-','-','-']:n.offline?[badge('离线','bad'),'-','-','-','-']:
        [esc(n.machineName),esc(n.os),esc(n.version),esc(n.clustered?(n.leader===n.nodeId?'主节点':'跟随节点'):'单节点'),esc(`${n.processors} CPU / ${bytes(n.memory)}`)];
-     return [esc(id),esc(l?.url||ep?.url||'-'),conn,l?.online?esc(l.latencyMs+' ms'):'-',...info,ops];
+     return [esc(id),esc(l?.url||ep?.url||'-')+(r.pinnedNodes?.includes(id)?' '+badge('手动','warn'):''),conn,l?.online?esc(l.latencyMs+' ms'):'-',...info,ops];
    }));
    html+='</div>';
  }
@@ -767,21 +832,14 @@ async function act(action){
    const r=state.remotes.find(x=>x.deviceId===rid),ep=r.endpoints.find(e=>e.nodeId===node);
    const url=ep?.url||r.links.find(l=>l.nodeId===node)?.url||'';
    return form(`编辑远端节点 ${node}`,[
-    {k:'url',label:'控制地址',full:true,required:true,placeholder:'http://地址:端口'},
-    {k:'udpHost',label:'UDP 主机',placeholder:'留空使用控制地址的主机'},
-    {k:'udpPort',label:'UDP 端口',type:'number'}
-   ],{url,udpHost:ep?.udpHost||'',udpPort:ep?.udpPort||19002},v=>{
-     let u;try{u=new URL(v.url.trim())}catch{throw new Error('控制地址格式无效')}
-     const item={nodeId:node,url:v.url.trim(),udpHost:v.udpHost.trim()||u.hostname,udpPort:v.udpPort||19002};
-     const endpoints=ep?r.endpoints.map(e=>e.nodeId===node?item:e):[...r.endpoints,item];
-     return api('/api/remotes/update',{id:rid,endpoints});
-   });
+    {k:'url',label:'控制地址',full:true,placeholder:'http://地址:端口',help:'远端公布的地址不可达时才需要手动填写；留空则恢复使用远端公布的地址。UDP 地址由远端自动提供，无需配置。'}
+   ],{url},v=>api('/api/remotes/node',{id:rid,nodeId:node,url:v.url.trim()}));
  }
  case 'removeNode':{
    const [rid,node]=[id.slice(0,id.indexOf(':')),id.slice(id.indexOf(':')+1)];
    const r=state.remotes.find(x=>x.deviceId===rid);
    if(!confirm(`从远端设备 ${r.name} 的地址列表中移除节点 ${node}？\n集群中的节点仍可能被自动发现并重新连接。`))return;
-   return done(await api('/api/remotes/update',{id:rid,endpoints:r.endpoints.filter(e=>e.nodeId!==node)}));
+   return done(await api('/api/remotes/node/remove',{id:rid,nodeId:node}));
  }
  case 'remoteSettings':return remoteSettingsForm(remote);
  case 'upgradeRemote':return upgradeDialog(remote);
